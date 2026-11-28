@@ -6,7 +6,9 @@ public class LeopardStandalone : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		PublicDependencyModuleNames.AddRange(new string[] {
-			"Core", "CoreUObject", "Engine", "InputCore", "Slate", "SlateCore", "CinematicCamera", "TwitchPlugin", "TwitchSettingsPlugin"
+			"Core", "CoreUObject", "Engine", "InputCore", "Slate", "SlateCore", "CinematicCamera", "TwitchPlugin", "TwitchSettingsPlugin",
+			// needed only because the TwiWorks headers include these
+			"HTTP", "Json", "WebSockets", "HTTPServer"
 		});
 	}
 }
