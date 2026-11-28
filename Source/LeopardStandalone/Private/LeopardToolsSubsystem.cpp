@@ -1,0 +1,514 @@
+#include "LeopardToolsSubsystem.h"
+
+#include "CineCameraActor.h"
+#include "CineCameraComponent.h"
+#include "Engine/StaticMeshActor.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/LevelScriptActor.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/Engine.h"
+#include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/ConfigCacheIni.h"
+#include "TimerManager.h"
+#include "Materials/MaterialInterface.h"
+
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Application/IInputProcessor.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/SWeakWidget.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Layout/SWrapBox.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SSpinBox.h"
+#include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Text/STextBlock.h"
+#include "Styling/CoreStyle.h"
+
+#include "TwitchChatConnector.h"   // TwiWorks: FTwitchSubscription, FTwitchCheer, FTwitchMessageAuthor
+
+#define LOCTEXT_NAMESPACE "LeopardTools"
+
+static const TCHAR* GSection = TEXT("LeopardAlert");
+
+// ---------------------------------------------------------------- F12 key (only reaches us while the app has focus)
+class FLeopardF12Processor : public IInputProcessor
+{
+public:
+	explicit FLeopardF12Processor(ULeopardToolsSubsystem* InOwner) : Owner(InOwner) {}
+	virtual void Tick(const float, FSlateApplication&, TSharedRef<ICursor>) override {}
+	virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& InKeyEvent) override
+	{
+		if (InKeyEvent.GetKey() == EKeys::F12)
+		{
+			if (!InKeyEvent.IsRepeat() && Owner.IsValid())
+			{
+				Owner->ToggleMenu();
+			}
+			return true;
+		}
+		return false;
+	}
+	virtual const TCHAR* GetDebugName() const override { return TEXT("LeopardF12"); }
+private:
+	TWeakObjectPtr<ULeopardToolsSubsystem> Owner;
+};
+
+// ---------------------------------------------------------------- lifecycle
+bool ULeopardToolsSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
+{
+	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
+}
+
+void ULeopardToolsSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	LoadSettings();
+	if (FSlateApplication::IsInitialized() && !KeyProcessor.IsValid())
+	{
+		KeyProcessor = MakeShared<FLeopardF12Processor>(this);
+		FSlateApplication::Get().RegisterInputPreProcessor(KeyProcessor);
+	}
+	// The level Blueprint runs "t.maxfps" etc. in its BeginPlay; apply ours after it.
+	InWorld.GetTimerManager().SetTimer(ApplyTimer, FTimerDelegate::CreateUObject(this, &ULeopardToolsSubsystem::ApplySettings), 2.0f, false);
+}
+
+void ULeopardToolsSubsystem::Deinitialize()
+{
+	CloseMenu();
+	if (KeyProcessor.IsValid() && FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().UnregisterInputPreProcessor(KeyProcessor);
+	}
+	KeyProcessor.Reset();
+	Super::Deinitialize();
+}
+
+// ---------------------------------------------------------------- settings
+void ULeopardToolsSubsystem::LoadSettings()
+{
+	FLeopardAlertSettings& S = Settings;
+	const FString& Ini = GGameUserSettingsIni;
+	GConfig->GetBool(GSection, TEXT("Transparent"), S.bTransparent, Ini);
+	GConfig->GetBool(GSection, TEXT("BounceLight"), S.bBounceLight, Ini);
+	GConfig->GetBool(GSection, TEXT("Reflections"), S.bReflections, Ini);
+	GConfig->GetBool(GSection, TEXT("MotionBlur"), S.bMotionBlur, Ini);
+	GConfig->GetFloat(GSection, TEXT("Bloom"), S.Bloom, Ini);
+	GConfig->GetInt(GSection, TEXT("MaxFps"), S.MaxFps, Ini);
+	GConfig->GetString(GSection, TEXT("TestName"), S.TestName, Ini);
+	GConfig->GetInt(GSection, TEXT("Tier"), S.Tier, Ini);
+	GConfig->GetInt(GSection, TEXT("Months"), S.Months, Ini);
+	GConfig->GetInt(GSection, TEXT("GiftCount"), S.GiftCount, Ini);
+	GConfig->GetInt(GSection, TEXT("Bits"), S.Bits, Ini);
+}
+
+void ULeopardToolsSubsystem::SaveSettings()
+{
+	const FLeopardAlertSettings& S = Settings;
+	const FString& Ini = GGameUserSettingsIni;
+	GConfig->SetBool(GSection, TEXT("Transparent"), S.bTransparent, Ini);
+	GConfig->SetBool(GSection, TEXT("BounceLight"), S.bBounceLight, Ini);
+	GConfig->SetBool(GSection, TEXT("Reflections"), S.bReflections, Ini);
+	GConfig->SetBool(GSection, TEXT("MotionBlur"), S.bMotionBlur, Ini);
+	GConfig->SetFloat(GSection, TEXT("Bloom"), S.Bloom, Ini);
+	GConfig->SetInt(GSection, TEXT("MaxFps"), S.MaxFps, Ini);
+	GConfig->SetString(GSection, TEXT("TestName"), *S.TestName, Ini);
+	GConfig->SetInt(GSection, TEXT("Tier"), S.Tier, Ini);
+	GConfig->SetInt(GSection, TEXT("Months"), S.Months, Ini);
+	GConfig->SetInt(GSection, TEXT("GiftCount"), S.GiftCount, Ini);
+	GConfig->SetInt(GSection, TEXT("Bits"), S.Bits, Ini);
+	GConfig->Flush(false, Ini);
+}
+
+void ULeopardToolsSubsystem::ResetSettings()
+{
+	const FString Name = Settings.TestName;
+	Settings = FLeopardAlertSettings();
+	Settings.TestName = Name;
+	ApplySettings();
+	LastAction = TEXT("Settings reset to defaults");
+}
+
+void ULeopardToolsSubsystem::ApplySettings()
+{
+	UWorld* World = GetWorld();
+	if (!World) return;
+	const FLeopardAlertSettings& S = Settings;
+
+	// green backdrop on/off
+	for (TActorIterator<AStaticMeshActor> It(World); It; ++It)
+	{
+		UStaticMeshComponent* Mesh = It->GetStaticMeshComponent();
+		UMaterialInterface* Mat = Mesh ? Mesh->GetMaterial(0) : nullptr;
+		if (Mat && Mat->GetName().Contains(TEXT("Greenscreen")))
+		{
+			It->SetActorHiddenInGame(S.bTransparent);
+		}
+	}
+
+	// camera post-process
+	for (TActorIterator<ACineCameraActor> It(World); It; ++It)
+	{
+		UCineCameraComponent* Cam = It->GetCineCameraComponent();
+		if (!Cam) continue;
+		FPostProcessSettings& PP = Cam->PostProcessSettings;
+		PP.bOverride_DynamicGlobalIlluminationMethod = true;
+		PP.DynamicGlobalIlluminationMethod = S.bBounceLight ? EDynamicGlobalIlluminationMethod::Lumen : EDynamicGlobalIlluminationMethod::None;
+		PP.bOverride_ReflectionMethod = true;
+		PP.ReflectionMethod = S.bReflections ? EReflectionMethod::Lumen : EReflectionMethod::None;
+		PP.bOverride_MotionBlurAmount = true;
+		PP.MotionBlurAmount = S.bMotionBlur ? 0.5f : 0.0f;
+		PP.bOverride_BloomIntensity = true;
+		PP.BloomIntensity = FMath::Clamp(S.Bloom, 0.0f, 8.0f);
+	}
+
+	if (IConsoleVariable* Fps = IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS")))
+	{
+		Fps->Set((float)FMath::Clamp(S.MaxFps, 10, 240), ECVF_SetByConsole);
+	}
+	SaveSettings();
+}
+
+// ---------------------------------------------------------------- test alerts (through the alert's own Twitch handlers)
+static FTwitchMessageAuthor MakeAuthor(const FString& Name)
+{
+	FTwitchMessageAuthor A;
+	A.DisplayName = Name;
+	A.Name = Name.ToLower();
+	A.UserId = TEXT("0");
+	return A;
+}
+
+// Calls a level Blueprint event, filling its parameters by type/name. Returns false if the event isn't there.
+static bool CallLevelEvent(UWorld* World, const TCHAR* EventName, TFunctionRef<void(FProperty*, void*)> Fill)
+{
+	ALevelScriptActor* LSA = World ? World->GetLevelScriptActor() : nullptr;
+	UFunction* Fn = LSA ? LSA->FindFunction(FName(EventName)) : nullptr;
+	if (!Fn) return false;
+	uint8* Buffer = (uint8*)FMemory_Alloca(FMath::Max<int32>(Fn->ParmsSize, 1));
+	FMemory::Memzero(Buffer, Fn->ParmsSize);
+	Fn->InitializeStruct(Buffer);
+	for (TFieldIterator<FProperty> It(Fn); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
+	{
+		Fill(*It, It->ContainerPtrToValuePtr<void>(Buffer));
+	}
+	LSA->ProcessEvent(Fn, Buffer);
+	Fn->DestroyStruct(Buffer);
+	return true;
+}
+
+// TwiWorks doesn't export StaticStruct(), so match the parameter's struct by name.
+template <typename T> struct TTwName;
+template <> struct TTwName<FTwitchSubscription>  { static FName Get() { return TEXT("TwitchSubscription"); } };
+template <> struct TTwName<FTwitchCheer>         { static FName Get() { return TEXT("TwitchCheer"); } };
+template <> struct TTwName<FTwitchMessageAuthor> { static FName Get() { return TEXT("TwitchMessageAuthor"); } };
+
+template <typename T>
+static void FillStruct(FProperty* Prop, void* Value, const T& Data)
+{
+	if (FStructProperty* SP = CastField<FStructProperty>(Prop))
+	{
+		if (SP->Struct && SP->Struct->GetFName() == TTwName<T>::Get() && SP->Struct->GetStructureSize() == sizeof(T))
+		{
+			SP->Struct->CopyScriptStruct(Value, &Data);
+		}
+	}
+}
+
+static ETwitchSubscriptionType TierToType(int32 Tier)
+{
+	switch (Tier)
+	{
+	case 0: return ETwitchSubscriptionType::TST_PRIME;
+	case 2: return ETwitchSubscriptionType::TST_Second;
+	case 3: return ETwitchSubscriptionType::TST_Third;
+	default: return ETwitchSubscriptionType::TST_First;
+	}
+}
+
+void ULeopardToolsSubsystem::SendSub(bool bResub)
+{
+	FTwitchSubscription Sub;
+	Sub.Author = MakeAuthor(Settings.TestName);
+	Sub.bWasNewSub = !bResub;
+	Sub.bWasResub = bResub;
+	Sub.NumMonthsSubscribed = bResub ? FMath::Max(2, Settings.Months) : 1;
+	Sub.SubscriptionType = TierToType(Settings.Tier);
+	const bool bOk = CallLevelEvent(GetWorld(), TEXT("OnSub"), [&](FProperty* P, void* V) { FillStruct(P, V, Sub); });
+	LastAction = bOk ? FString::Printf(TEXT("Sent %s from %s"), bResub ? *FString::Printf(TEXT("resub (%d months)"), Sub.NumMonthsSubscribed) : TEXT("new sub"), *Settings.TestName)
+	                 : TEXT("OnSub event not found");
+}
+
+void ULeopardToolsSubsystem::SendGift(bool bBomb)
+{
+	FTwitchSubscription Sub;
+	Sub.Author = MakeAuthor(Settings.TestName);
+	Sub.bWasGift = true;
+	Sub.NumMonthsSubscribed = 1;
+	Sub.SubscriptionType = TierToType(FMath::Max(1, Settings.Tier));
+	Sub.SubGiftSize = bBomb ? FMath::Max(2, Settings.GiftCount) : -1;  // TwiWorks: -1 = a single gifted sub
+	Sub.GiftRecipientUsername = bBomb ? FString() : TEXT("LuckyViewer");
+	const bool bOk = CallLevelEvent(GetWorld(), TEXT("OnSub"), [&](FProperty* P, void* V) { FillStruct(P, V, Sub); });
+	LastAction = bOk ? (bBomb ? FString::Printf(TEXT("Sent gift bomb x%d from %s"), Sub.SubGiftSize, *Settings.TestName)
+	                          : FString::Printf(TEXT("Sent 1 gifted sub from %s"), *Settings.TestName))
+	                 : TEXT("OnSub event not found");
+}
+
+void ULeopardToolsSubsystem::SendCheer()
+{
+	FTwitchCheer Cheer;
+	Cheer.Message.Author = MakeAuthor(Settings.TestName);
+	Cheer.Message.MessageBody = FString::Printf(TEXT("Cheer%d test"), Settings.Bits);
+	Cheer.Bits = FMath::Max(1, Settings.Bits);
+	const bool bOk = CallLevelEvent(GetWorld(), TEXT("OnCheer"), [&](FProperty* P, void* V) { FillStruct(P, V, Cheer); });
+	LastAction = bOk ? FString::Printf(TEXT("Sent cheer of %d bits from %s"), Cheer.Bits, *Settings.TestName) : TEXT("OnCheer event not found");
+}
+
+void ULeopardToolsSubsystem::CallCommandEvent(const TCHAR* EventName)
+{
+	const FTwitchMessageAuthor Author = MakeAuthor(Settings.TestName);
+	const bool bOk = CallLevelEvent(GetWorld(), EventName, [&](FProperty* P, void* V)
+	{
+		if (FStrProperty* Str = CastField<FStrProperty>(P)) { Str->SetPropertyValue(V, FString()); }
+		else { FillStruct(P, V, Author); }
+	});
+	LastAction = bOk ? FString::Printf(TEXT("Ran %s"), EventName) : FString::Printf(TEXT("%s not found"), EventName);
+}
+
+void ULeopardToolsSubsystem::CallNoArgEvent(const TCHAR* EventName)
+{
+	const bool bOk = CallLevelEvent(GetWorld(), EventName, [](FProperty*, void*) {});
+	LastAction = bOk ? FString::Printf(TEXT("Ran %s"), EventName) : FString::Printf(TEXT("%s not found"), EventName);
+}
+
+// ---------------------------------------------------------------- menu
+void ULeopardToolsSubsystem::ToggleMenu()
+{
+	if (IsMenuOpen()) CloseMenu(); else OpenMenu();
+}
+
+void ULeopardToolsSubsystem::OpenMenu()
+{
+	UWorld* World = GetWorld();
+	UGameViewportClient* VP = World ? World->GetGameViewport() : nullptr;
+	if (!VP || MenuWidget.IsValid()) return;
+	MenuWidget = BuildMenu();
+	MenuContainer = SNew(SWeakWidget).PossiblyNullContent(MenuWidget);
+	VP->AddViewportWidgetContent(MenuContainer.ToSharedRef(), 1000);
+	if (APlayerController* PC = World->GetFirstPlayerController())
+	{
+		PC->SetShowMouseCursor(true);
+		FInputModeGameAndUI Mode;
+		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+		Mode.SetHideCursorDuringCapture(false);
+		PC->SetInputMode(Mode);
+	}
+}
+
+void ULeopardToolsSubsystem::CloseMenu()
+{
+	if (!MenuWidget.IsValid()) return;
+	UWorld* World = GetWorld();
+	if (UGameViewportClient* VP = World ? World->GetGameViewport() : nullptr)
+	{
+		VP->RemoveViewportWidgetContent(MenuContainer.ToSharedRef());
+	}
+	if (APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr)
+	{
+		PC->SetShowMouseCursor(false);
+		PC->SetInputMode(FInputModeGameOnly());
+	}
+	MenuContainer.Reset();
+	MenuWidget.Reset();
+}
+
+TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
+{
+	TWeakObjectPtr<ULeopardToolsSubsystem> WeakThis(this);
+	auto Font = [](int32 Size, bool bBold = false) { return FCoreStyle::GetDefaultFontStyle(bBold ? "Bold" : "Regular", Size); };
+
+	auto Heading = [&](const FString& Text)
+	{
+		return SNew(STextBlock).Text(FText::FromString(Text)).Font(Font(13, true)).ColorAndOpacity(FLinearColor(1.f, 0.75f, 0.2f));
+	};
+	auto Button = [WeakThis, Font](const FString& Label, TFunction<void(ULeopardToolsSubsystem*)> Action)
+	{
+		return SNew(SBox).Padding(3).MinDesiredWidth(120)
+		[
+			SNew(SButton)
+			.HAlign(HAlign_Center)
+			.OnClicked_Lambda([WeakThis, Action]() { if (WeakThis.IsValid()) { Action(WeakThis.Get()); } return FReply::Handled(); })
+			[ SNew(STextBlock).Text(FText::FromString(Label)).Font(Font(11, true)) ]
+		];
+	};
+	auto Toggle = [WeakThis, Font](const FString& Label, bool FLeopardAlertSettings::* Field)
+	{
+		return SNew(SBox).Padding(FMargin(0, 3))
+		[
+			SNew(SCheckBox)
+			.IsChecked_Lambda([WeakThis, Field]() { return WeakThis.IsValid() && (WeakThis->Settings.*Field) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+			.OnCheckStateChanged_Lambda([WeakThis, Field](ECheckBoxState St) { if (WeakThis.IsValid()) { WeakThis->Settings.*Field = (St == ECheckBoxState::Checked); WeakThis->ApplySettings(); } })
+			[ SNew(STextBlock).Text(FText::FromString(Label)).Font(Font(11)) ]
+		];
+	};
+	auto IntField = [WeakThis, Font](const FString& Label, int32 FLeopardAlertSettings::* Field, int32 Min, int32 Max)
+	{
+		return SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+			[ SNew(STextBlock).Text(FText::FromString(Label)).Font(Font(11)) ]
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				SNew(SBox).WidthOverride(110)
+				[
+					SNew(SSpinBox<int32>).MinValue(Min).MaxValue(Max).MinSliderValue(Min).MaxSliderValue(FMath::Min(Max, 10000))
+					.Value_Lambda([WeakThis, Field]() { return WeakThis.IsValid() ? WeakThis->Settings.*Field : 0; })
+					.OnValueChanged_Lambda([WeakThis, Field](int32 V) { if (WeakThis.IsValid()) { WeakThis->Settings.*Field = V; } })
+					.OnValueCommitted_Lambda([WeakThis, Field](int32 V, ETextCommit::Type) { if (WeakThis.IsValid()) { WeakThis->Settings.*Field = V; WeakThis->SaveSettings(); } })
+				]
+			];
+	};
+	auto TierButton = [WeakThis, Font](const FString& Label, int32 Tier)
+	{
+		return SNew(SBox).Padding(2)
+		[
+			SNew(SCheckBox).Style(FCoreStyle::Get(), "RadioButton")
+			.IsChecked_Lambda([WeakThis, Tier]() { return WeakThis.IsValid() && WeakThis->Settings.Tier == Tier ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+			.OnCheckStateChanged_Lambda([WeakThis, Tier](ECheckBoxState) { if (WeakThis.IsValid()) { WeakThis->Settings.Tier = Tier; WeakThis->SaveSettings(); } })
+			[ SNew(STextBlock).Text(FText::FromString(Label)).Font(Font(11)) ]
+		];
+	};
+	auto FpsButton = [WeakThis, Font](int32 Fps)
+	{
+		return SNew(SBox).Padding(2)
+		[
+			SNew(SCheckBox).Style(FCoreStyle::Get(), "RadioButton")
+			.IsChecked_Lambda([WeakThis, Fps]() { return WeakThis.IsValid() && WeakThis->Settings.MaxFps == Fps ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+			.OnCheckStateChanged_Lambda([WeakThis, Fps](ECheckBoxState) { if (WeakThis.IsValid()) { WeakThis->Settings.MaxFps = Fps; WeakThis->ApplySettings(); } })
+			[ SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("%d fps"), Fps))).Font(Font(11)) ]
+		];
+	};
+
+	return SNew(SBox)
+		.HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(20)
+		[
+			SNew(SBorder)
+			.BorderImage(FCoreStyle::Get().GetBrush("GenericWhiteBox"))
+			.BorderBackgroundColor(FLinearColor(0.02f, 0.02f, 0.03f, 0.92f))
+			.Padding(16)
+			[
+				SNew(SBox).WidthOverride(560).MaxDesiredHeight(1000)
+				[
+					SNew(SScrollBox)
+					+ SScrollBox::Slot()
+					[
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)
+						[ SNew(STextBlock).Text(LOCTEXT("Title", "LEOPARD ALERT MENU  (F12 to close)")).Font(Font(16, true)) ]
+
+						// ---- test alerts
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4) [ Heading(TEXT("Test alerts")) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+							[ SNew(STextBlock).Text(LOCTEXT("Name", "Test name")).Font(Font(11)) ]
+							+ SHorizontalBox::Slot().FillWidth(1.f)
+							[
+								SNew(SEditableTextBox)
+								.Text_Lambda([WeakThis]() { return FText::FromString(WeakThis.IsValid() ? WeakThis->Settings.TestName : FString()); })
+								.OnTextCommitted_Lambda([WeakThis](const FText& T, ETextCommit::Type) { if (WeakThis.IsValid()) { WeakThis->Settings.TestName = T.ToString().TrimStartAndEnd(); if (WeakThis->Settings.TestName.IsEmpty()) WeakThis->Settings.TestName = TEXT("TestViewer"); WeakThis->SaveSettings(); } })
+							]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+							[ SNew(STextBlock).Text(LOCTEXT("Tier", "Sub tier")).Font(Font(11)) ]
+							+ SHorizontalBox::Slot().AutoWidth() [ TierButton(TEXT("Prime"), 0) ]
+							+ SHorizontalBox::Slot().AutoWidth() [ TierButton(TEXT("Tier 1"), 1) ]
+							+ SHorizontalBox::Slot().AutoWidth() [ TierButton(TEXT("Tier 2"), 2) ]
+							+ SHorizontalBox::Slot().AutoWidth() [ TierButton(TEXT("Tier 3"), 3) ]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 16, 0) [ IntField(TEXT("Months"), &FLeopardAlertSettings::Months, 2, 120) ]
+							+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 16, 0) [ IntField(TEXT("Gifts"), &FLeopardAlertSettings::GiftCount, 2, 100) ]
+							+ SHorizontalBox::Slot().AutoWidth() [ IntField(TEXT("Bits"), &FLeopardAlertSettings::Bits, 1, 100000) ]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+						[
+							SNew(SWrapBox).UseAllottedSize(true)
+							+ SWrapBox::Slot() [ Button(TEXT("New sub"), [](ULeopardToolsSubsystem* S) { S->SendSub(false); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Resub"), [](ULeopardToolsSubsystem* S) { S->SendSub(true); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Gift 1 sub"), [](ULeopardToolsSubsystem* S) { S->SendGift(false); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Gift bomb"), [](ULeopardToolsSubsystem* S) { S->SendGift(true); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Cheer"), [](ULeopardToolsSubsystem* S) { S->SendCheer(); }) ]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 2)
+						[ SNew(STextBlock).Text(LOCTEXT("Artdeck", "Artdeck's built-in tests (same as the chat commands)")).Font(Font(10)).ColorAndOpacity(FLinearColor(0.7f, 0.7f, 0.7f)) ]
+						+ SVerticalBox::Slot().AutoHeight()
+						[
+							SNew(SWrapBox).UseAllottedSize(true)
+							+ SWrapBox::Slot() [ Button(TEXT("NewSub"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("OnSubEvent01")); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Resub"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("OnResubEvent01")); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("SubTier02"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("On Sub Tier 02 Event")); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("SubTier03"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("On Sub Tier 03 Event")); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("GiftSub01"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("GiftSub01Event")); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("GiftSub02"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("On Gifted Sub Event 02")); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Cheer01"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("OnCheer Event 01")); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Cheer02"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("OnCheer Event 02")); }) ]
+						]
+
+						// ---- settings
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 4) [ Heading(TEXT("Settings (saved automatically)")) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Transparent background (OBS: Game Capture + Allow Transparency)"), &FLeopardAlertSettings::bTransparent) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Bounce lighting (adds green spill on green screen)"), &FLeopardAlertSettings::bBounceLight) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Reflections"), &FLeopardAlertSettings::bReflections) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Motion blur"), &FLeopardAlertSettings::bMotionBlur) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+							[ SNew(STextBlock).Text(LOCTEXT("Bloom", "Glow (bloom)")).Font(Font(11)) ]
+							+ SHorizontalBox::Slot().AutoWidth()
+							[
+								SNew(SBox).WidthOverride(140)
+								[
+									SNew(SSpinBox<float>).MinValue(0.f).MaxValue(4.f).Delta(0.05f)
+									.Value_Lambda([WeakThis]() { return WeakThis.IsValid() ? WeakThis->Settings.Bloom : 0.f; })
+									.OnValueChanged_Lambda([WeakThis](float V) { if (WeakThis.IsValid()) { WeakThis->Settings.Bloom = V; WeakThis->ApplySettings(); } })
+								]
+							]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+							[ SNew(STextBlock).Text(LOCTEXT("Fps", "Frame rate")).Font(Font(11)) ]
+							+ SHorizontalBox::Slot().AutoWidth() [ FpsButton(30) ]
+							+ SHorizontalBox::Slot().AutoWidth() [ FpsButton(60) ]
+							+ SHorizontalBox::Slot().AutoWidth() [ FpsButton(120) ]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
+						[
+							SNew(SWrapBox).UseAllottedSize(true)
+							+ SWrapBox::Slot() [ Button(TEXT("Reset settings"), [](ULeopardToolsSubsystem* S) { S->ResetSettings(); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Reconnect Twitch"), [](ULeopardToolsSubsystem* S) { S->CallNoArgEvent(TEXT("Reconnect")); }) ]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 0)
+						[
+							SNew(STextBlock).Font(Font(10)).ColorAndOpacity(FLinearColor(0.6f, 0.9f, 0.6f))
+							.Text_Lambda([WeakThis]() { return FText::FromString(WeakThis.IsValid() ? WeakThis->LastAction : FString()); })
+						]
+					]
+				]
+			]
+		];
+}
+
+#undef LOCTEXT_NAMESPACE
