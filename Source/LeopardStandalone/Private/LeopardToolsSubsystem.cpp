@@ -61,6 +61,17 @@ private:
 	TWeakObjectPtr<ULeopardToolsSubsystem> Owner;
 };
 
+// Remembers the game view's state (ULocalPlayer keeps it private) so we can read its exposure.
+class FLeopardViewExt : public FSceneViewExtensionBase
+{
+public:
+	FLeopardViewExt(const FAutoRegister& AutoReg) : FSceneViewExtensionBase(AutoReg) {}
+	virtual void SetupViewFamily(FSceneViewFamily&) override {}
+	virtual void SetupView(FSceneViewFamily&, FSceneView& View) override { if (View.State) { State = View.State; } }
+	virtual void BeginRenderViewFamily(FSceneViewFamily&) override {}
+	FSceneViewStateInterface* State = nullptr;
+};
+
 // ---------------------------------------------------------------- lifecycle
 bool ULeopardToolsSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
 {
@@ -237,17 +248,6 @@ void ULeopardToolsSubsystem::ApplySettings()
 }
 
 // ---------------------------------------------------------------- exposure calibration
-// Remembers the game view's state (ULocalPlayer keeps it private) so we can read its exposure.
-class FLeopardViewExt : public FSceneViewExtensionBase
-{
-public:
-	FLeopardViewExt(const FAutoRegister& AutoReg) : FSceneViewExtensionBase(AutoReg) {}
-	virtual void SetupViewFamily(FSceneViewFamily&) override {}
-	virtual void SetupView(FSceneViewFamily&, FSceneView& View) override { if (View.State) { State = View.State; } }
-	virtual void BeginRenderViewFamily(FSceneViewFamily&) override {}
-	FSceneViewStateInterface* State = nullptr;
-};
-
 float ULeopardToolsSubsystem::ReadExposure() const
 {
 	const FLeopardViewExt* Ext = static_cast<const FLeopardViewExt*>(ViewExt.Get());
