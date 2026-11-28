@@ -17,7 +17,7 @@ struct FLeopardAlertSettings
 	bool bBounceLight = false;   // Lumen GI: off = no green bounce onto the mascot
 	bool bReflections = false;   // Lumen reflections
 	bool bMotionBlur = false;
-	float Bloom = 0.675f;        // the camera's original bloom
+	float Bloom = 0.f;           // his pick (Artdeck's camera had 0.675)
 	int32 MaxFps = 60;
 
 	// test alert inputs (also remembered)
@@ -49,6 +49,10 @@ public:
 	void SendSub(bool bResub);
 	void SendGift(bool bBomb);
 	void SendCheer();
+	void QuickSub(int32 Tier);
+	void QuickGift(int32 Count);
+	void QuickCheer(int32 Bits);
+	void QueueTest();
 	void CallCommandEvent(const TCHAR* EventName);
 	void CallNoArgEvent(const TCHAR* EventName);
 	void StartCalibration();

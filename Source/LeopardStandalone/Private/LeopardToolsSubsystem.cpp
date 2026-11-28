@@ -390,6 +390,38 @@ void ULeopardToolsSubsystem::SendCheer()
 	LastAction = bOk ? FString::Printf(TEXT("Sent cheer of %d bits from %s"), Cheer.Bits, *Settings.TestName) : TEXT("OnCheer event not found");
 }
 
+void ULeopardToolsSubsystem::QuickSub(int32 Tier)
+{
+	const int32 Old = Settings.Tier;
+	Settings.Tier = Tier;
+	SendSub(false);
+	Settings.Tier = Old;
+}
+
+void ULeopardToolsSubsystem::QuickGift(int32 Count)
+{
+	const int32 Old = Settings.GiftCount;
+	Settings.GiftCount = Count;
+	SendGift(true);
+	Settings.GiftCount = Old;
+}
+
+void ULeopardToolsSubsystem::QuickCheer(int32 Bits)
+{
+	const int32 Old = Settings.Bits;
+	Settings.Bits = Bits;
+	SendCheer();
+	Settings.Bits = Old;
+}
+
+void ULeopardToolsSubsystem::QueueTest()
+{
+	SendSub(false);
+	SendGift(true);
+	SendCheer();
+	LastAction = TEXT("Queued 3 alerts: new sub, gift bomb, cheer (should play one after another)");
+}
+
 void ULeopardToolsSubsystem::CallCommandEvent(const TCHAR* EventName)
 {
 	// Artdeck's test commands only run when the sender's name contains the level's "Channel Name"
@@ -583,18 +615,18 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 							+ SWrapBox::Slot() [ Button(TEXT("Cheer"), [](ULeopardToolsSubsystem* S) { S->SendCheer(); }) ]
 						]
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 2)
-						[ SNew(STextBlock).Text(LOCTEXT("Artdeck", "Artdeck's built-in tests (same as the chat commands)")).Font(Font(10)).ColorAndOpacity(FLinearColor(0.7f, 0.7f, 0.7f)) ]
+						[ SNew(STextBlock).Text(LOCTEXT("Quick", "Quick tests (use the test name above)")).Font(Font(10)).ColorAndOpacity(FLinearColor(0.7f, 0.7f, 0.7f)) ]
 						+ SVerticalBox::Slot().AutoHeight()
 						[
 							SNew(SWrapBox).UseAllottedSize(true)
-							+ SWrapBox::Slot() [ Button(TEXT("NewSub"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("OnSubEvent01")); }) ]
-							+ SWrapBox::Slot() [ Button(TEXT("Resub"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("OnResubEvent01")); }) ]
-							+ SWrapBox::Slot() [ Button(TEXT("SubTier02"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("On Sub Tier 02 Event")); }) ]
-							+ SWrapBox::Slot() [ Button(TEXT("SubTier03"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("On Sub Tier 03 Event")); }) ]
-							+ SWrapBox::Slot() [ Button(TEXT("GiftSub01"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("GiftSub01Event")); }) ]
-							+ SWrapBox::Slot() [ Button(TEXT("GiftSub02"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("On Gifted Sub Event 02")); }) ]
-							+ SWrapBox::Slot() [ Button(TEXT("Cheer01"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("OnCheer Event 01")); }) ]
-							+ SWrapBox::Slot() [ Button(TEXT("Cheer02"), [](ULeopardToolsSubsystem* S) { S->CallCommandEvent(TEXT("OnCheer Event 02")); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Prime sub"), [](ULeopardToolsSubsystem* S) { S->QuickSub(0); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Tier 2 sub"), [](ULeopardToolsSubsystem* S) { S->QuickSub(2); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Tier 3 sub"), [](ULeopardToolsSubsystem* S) { S->QuickSub(3); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Gift bomb x20"), [](ULeopardToolsSubsystem* S) { S->QuickGift(20); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Cheer 100"), [](ULeopardToolsSubsystem* S) { S->QuickCheer(100); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Cheer 1000"), [](ULeopardToolsSubsystem* S) { S->QuickCheer(1000); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Cheer 10000"), [](ULeopardToolsSubsystem* S) { S->QuickCheer(10000); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Queue test (3)"), [](ULeopardToolsSubsystem* S) { S->QueueTest(); }) ]
 						]
 
 						// ---- settings
