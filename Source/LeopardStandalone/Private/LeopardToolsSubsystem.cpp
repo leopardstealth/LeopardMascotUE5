@@ -13,8 +13,9 @@
 #include "Misc/ConfigCacheIni.h"
 #include "TimerManager.h"
 #include "Materials/MaterialInterface.h"
-#include "Engine/LocalPlayer.h"
 #include "SceneManagement.h"
+#include "SceneView.h"
+#include "SceneViewExtension.h"
 
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Application/IInputProcessor.h"
@@ -70,6 +71,10 @@ void ULeopardToolsSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
 	Super::OnWorldBeginPlay(InWorld);
 	LoadSettings();
+	if (!ViewExt.IsValid())
+	{
+		ViewExt = FSceneViewExtensions::NewExtension<FLeopardViewExt>();
+	}
 	if (FSlateApplication::IsInitialized() && !KeyProcessor.IsValid())
 	{
 		KeyProcessor = MakeShared<FLeopardF12Processor>(this);
@@ -87,6 +92,7 @@ void ULeopardToolsSubsystem::Deinitialize()
 		FSlateApplication::Get().UnregisterInputPreProcessor(KeyProcessor);
 	}
 	KeyProcessor.Reset();
+	ViewExt.Reset();
 	Super::Deinitialize();
 }
 
@@ -231,19 +237,21 @@ void ULeopardToolsSubsystem::ApplySettings()
 }
 
 // ---------------------------------------------------------------- exposure calibration
+// Remembers the game view's state (ULocalPlayer keeps it private) so we can read its exposure.
+class FLeopardViewExt : public FSceneViewExtensionBase
+{
+public:
+	FLeopardViewExt(const FAutoRegister& AutoReg) : FSceneViewExtensionBase(AutoReg) {}
+	virtual void SetupViewFamily(FSceneViewFamily&) override {}
+	virtual void SetupView(FSceneViewFamily&, FSceneView& View) override { if (View.State) { State = View.State; } }
+	virtual void BeginRenderViewFamily(FSceneViewFamily&) override {}
+	FSceneViewStateInterface* State = nullptr;
+};
+
 float ULeopardToolsSubsystem::ReadExposure() const
 {
-	UWorld* World = GetWorld();
-	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
-	ULocalPlayer* LP = PC ? PC->GetLocalPlayer() : nullptr;
-	if (LP && LP->ViewStates.Num() > 0)
-	{
-		if (FSceneViewStateInterface* VS = LP->ViewStates[0].GetReference())
-		{
-			return VS->GetLastEyeAdaptationExposure();
-		}
-	}
-	return 0.f;
+	const FLeopardViewExt* Ext = static_cast<const FLeopardViewExt*>(ViewExt.Get());
+	return (Ext && Ext->State) ? Ext->State->GetLastEyeAdaptationExposure() : 0.f;
 }
 
 void ULeopardToolsSubsystem::StartCalibration()

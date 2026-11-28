@@ -73,6 +73,7 @@ private:
 	void CalibrateTick();
 	float ReadExposure() const;
 	FTimerHandle CalTimer;
+	TSharedPtr<class ISceneViewExtension, ESPMode::ThreadSafe> ViewExt;
 	bool bCalibrating = false;
 	int32 CalStep = 0;          // 0 = waiting for auto exposure to settle on green, 1 = measuring manual bias 0
 	int32 CalTicks = 0;
