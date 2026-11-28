@@ -13,6 +13,8 @@
 #include "Misc/ConfigCacheIni.h"
 #include "TimerManager.h"
 #include "Materials/MaterialInterface.h"
+#include "Engine/LocalPlayer.h"
+#include "SceneManagement.h"
 
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Application/IInputProcessor.h"
@@ -94,6 +96,9 @@ void ULeopardToolsSubsystem::LoadSettings()
 	FLeopardAlertSettings& S = Settings;
 	const FString& Ini = GGameUserSettingsIni;
 	GConfig->GetBool(GSection, TEXT("Transparent"), S.bTransparent, Ini);
+	GConfig->GetBool(GSection, TEXT("FlipAlpha"), S.bFlipAlpha, Ini);
+	GConfig->GetFloat(GSection, TEXT("Brightness"), S.Brightness, Ini);
+	bHaveBias = GConfig->GetFloat(GSection, TEXT("ExposureBias"), ExposureBias, Ini);
 	GConfig->GetBool(GSection, TEXT("BounceLight"), S.bBounceLight, Ini);
 	GConfig->GetBool(GSection, TEXT("Reflections"), S.bReflections, Ini);
 	GConfig->GetBool(GSection, TEXT("MotionBlur"), S.bMotionBlur, Ini);
@@ -111,6 +116,9 @@ void ULeopardToolsSubsystem::SaveSettings()
 	const FLeopardAlertSettings& S = Settings;
 	const FString& Ini = GGameUserSettingsIni;
 	GConfig->SetBool(GSection, TEXT("Transparent"), S.bTransparent, Ini);
+	GConfig->SetBool(GSection, TEXT("FlipAlpha"), S.bFlipAlpha, Ini);
+	GConfig->SetFloat(GSection, TEXT("Brightness"), S.Brightness, Ini);
+	if (bHaveBias) { GConfig->SetFloat(GSection, TEXT("ExposureBias"), ExposureBias, Ini); }
 	GConfig->SetBool(GSection, TEXT("BounceLight"), S.bBounceLight, Ini);
 	GConfig->SetBool(GSection, TEXT("Reflections"), S.bReflections, Ini);
 	GConfig->SetBool(GSection, TEXT("MotionBlur"), S.bMotionBlur, Ini);
@@ -139,6 +147,14 @@ void ULeopardToolsSubsystem::ApplySettings()
 	if (!World) return;
 	const FLeopardAlertSettings& S = Settings;
 
+	// Transparent needs the exposure measured once (with the green showing) before the green can go.
+	if (S.bTransparent && !bHaveBias && !bCalibrating)
+	{
+		StartCalibration();
+		return;
+	}
+	const bool bShowTransparent = S.bTransparent && !bCalibrating;
+
 	// green backdrop on/off
 	for (TActorIterator<AStaticMeshActor> It(World); It; ++It)
 	{
@@ -146,7 +162,7 @@ void ULeopardToolsSubsystem::ApplySettings()
 		UMaterialInterface* Mat = Mesh ? Mesh->GetMaterial(0) : nullptr;
 		if (Mat && Mat->GetName().Contains(TEXT("Greenscreen")))
 		{
-			It->SetActorHiddenInGame(S.bTransparent);
+			It->SetActorHiddenInGame(bShowTransparent);
 		}
 	}
 
@@ -156,6 +172,47 @@ void ULeopardToolsSubsystem::ApplySettings()
 		UCineCameraComponent* Cam = It->GetCineCameraComponent();
 		if (!Cam) continue;
 		FPostProcessSettings& PP = Cam->PostProcessSettings;
+
+		// exposure: Artdeck's auto exposure normally; locked (manual) while transparent or measuring
+		if (!bHaveOriginalPP)
+		{
+			bHaveOriginalPP = true;
+			OrigOverrideMethod = PP.bOverride_AutoExposureMethod;
+			OrigOverrideBias = PP.bOverride_AutoExposureBias;
+			OrigOverridePhys = PP.bOverride_AutoExposureApplyPhysicalCameraExposure;
+			OrigMethod = (uint8)PP.AutoExposureMethod;
+			OrigBias = PP.AutoExposureBias;
+			OrigPhys = PP.AutoExposureApplyPhysicalCameraExposure;
+		}
+		const bool bMeasuringManual = bCalibrating && CalStep == 1;
+		if (bShowTransparent || bMeasuringManual)
+		{
+			PP.bOverride_AutoExposureMethod = true;
+			PP.AutoExposureMethod = AEM_Manual;
+			PP.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
+			PP.AutoExposureApplyPhysicalCameraExposure = 0;
+			PP.bOverride_AutoExposureBias = true;
+			PP.AutoExposureBias = bMeasuringManual ? 0.f : ExposureBias + FMath::Clamp(S.Brightness, -4.f, 4.f);
+		}
+		else
+		{
+			PP.bOverride_AutoExposureMethod = OrigOverrideMethod;
+			PP.AutoExposureMethod = (EAutoExposureMethod)OrigMethod;
+			PP.bOverride_AutoExposureApplyPhysicalCameraExposure = OrigOverridePhys;
+			PP.AutoExposureApplyPhysicalCameraExposure = OrigPhys;
+			PP.bOverride_AutoExposureBias = OrigOverrideBias;
+			PP.AutoExposureBias = OrigBias;
+		}
+
+		// alpha flip material (weight 0 = off)
+		for (FWeightedBlendable& WB : PP.WeightedBlendables.Array)
+		{
+			if (WB.Object && WB.Object->GetName().Contains(TEXT("LeopardAlphaFlip")))
+			{
+				WB.Weight = (bShowTransparent && S.bFlipAlpha) ? 1.f : 0.f;
+			}
+		}
+
 		PP.bOverride_DynamicGlobalIlluminationMethod = true;
 		PP.DynamicGlobalIlluminationMethod = S.bBounceLight ? EDynamicGlobalIlluminationMethod::Lumen : EDynamicGlobalIlluminationMethod::None;
 		PP.bOverride_ReflectionMethod = true;
@@ -171,6 +228,63 @@ void ULeopardToolsSubsystem::ApplySettings()
 		Fps->Set((float)FMath::Clamp(S.MaxFps, 10, 240), ECVF_SetByConsole);
 	}
 	SaveSettings();
+}
+
+// ---------------------------------------------------------------- exposure calibration
+float ULeopardToolsSubsystem::ReadExposure() const
+{
+	UWorld* World = GetWorld();
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	ULocalPlayer* LP = PC ? PC->GetLocalPlayer() : nullptr;
+	if (LP && LP->ViewStates.Num() > 0)
+	{
+		if (FSceneViewStateInterface* VS = LP->ViewStates[0].GetReference())
+		{
+			return VS->GetLastEyeAdaptationExposure();
+		}
+	}
+	return 0.f;
+}
+
+void ULeopardToolsSubsystem::StartCalibration()
+{
+	UWorld* World = GetWorld();
+	if (!World || bCalibrating) return;
+	bCalibrating = true;
+	CalStep = 0; CalTicks = 0; CalStable = 0; CalLast = 0.f;
+	LastAction = TEXT("Measuring brightness with the green backdrop (a few seconds)...");
+	ApplySettings();   // green visible, Artdeck's auto exposure
+	World->GetTimerManager().SetTimer(CalTimer, FTimerDelegate::CreateUObject(this, &ULeopardToolsSubsystem::CalibrateTick), 0.25f, true);
+}
+
+void ULeopardToolsSubsystem::CalibrateTick()
+{
+	UWorld* World = GetWorld();
+	if (!World) return;
+	const float E = ReadExposure();
+	++CalTicks;
+	if (CalStep == 0)
+	{
+		CalStable = (E > 0.f && CalLast > 0.f && FMath::Abs(E - CalLast) <= 0.005f * E) ? CalStable + 1 : 0;
+		CalLast = E;
+		if (CalStable >= 8 || CalTicks >= 60)   // settled for 2 s, or give up after 15 s
+		{
+			GreenExposure = E;
+			CalStep = 1; CalTicks = 0;
+			ApplySettings();   // manual exposure, bias 0
+		}
+		return;
+	}
+	if (CalTicks < 4) return;   // let a few frames render at bias 0
+	World->GetTimerManager().ClearTimer(CalTimer);
+	ExposureBias = (GreenExposure > 0.f && E > 0.f) ? FMath::Log2(GreenExposure / E) : 0.f;
+	bHaveBias = true;
+	bCalibrating = false;
+	CalStep = 0;
+	ApplySettings();
+	LastAction = (GreenExposure > 0.f && E > 0.f)
+		? FString::Printf(TEXT("Brightness locked (bias %.2f)"), ExposureBias)
+		: TEXT("Couldn't read the exposure; using bias 0 (adjust Brightness)");
 }
 
 // ---------------------------------------------------------------- test alerts (through the alert's own Twitch handlers)
@@ -270,13 +384,24 @@ void ULeopardToolsSubsystem::SendCheer()
 
 void ULeopardToolsSubsystem::CallCommandEvent(const TCHAR* EventName)
 {
-	const FTwitchMessageAuthor Author = MakeAuthor(Settings.TestName);
+	// Artdeck's test commands only run when the sender's name contains the level's "Channel Name"
+	// (so only the broadcaster can fire them from chat). Send them as the channel.
+	FString Channel;
+	if (ALevelScriptActor* LSA = GetWorld() ? GetWorld()->GetLevelScriptActor() : nullptr)
+	{
+		if (FStrProperty* Prop = FindFProperty<FStrProperty>(LSA->GetClass(), TEXT("Channel Name")))
+		{
+			Channel = Prop->GetPropertyValue_InContainer(LSA);
+		}
+	}
+	const FString SenderName = Channel.IsEmpty() ? Settings.TestName : Channel;
+	const FTwitchMessageAuthor Author = MakeAuthor(SenderName);
 	const bool bOk = CallLevelEvent(GetWorld(), EventName, [&](FProperty* P, void* V)
 	{
 		if (FStrProperty* Str = CastField<FStrProperty>(P)) { Str->SetPropertyValue(V, FString()); }
 		else { FillStruct(P, V, Author); }
 	});
-	LastAction = bOk ? FString::Printf(TEXT("Ran %s"), EventName) : FString::Printf(TEXT("%s not found"), EventName);
+	LastAction = bOk ? FString::Printf(TEXT("Ran %s as %s"), EventName, *SenderName) : FString::Printf(TEXT("%s not found"), EventName);
 }
 
 void ULeopardToolsSubsystem::CallNoArgEvent(const TCHAR* EventName)
@@ -467,6 +592,24 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 						// ---- settings
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 4) [ Heading(TEXT("Settings (saved automatically)")) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Transparent background (OBS: Game Capture + Allow Transparency)"), &FLeopardAlertSettings::bTransparent) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(20, 0, 0, 0) [ Toggle(TEXT("Flip transparency (untick if the mascot turns see-through)"), &FLeopardAlertSettings::bFlipAlpha) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(20, 4, 0, 4)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+							[ SNew(STextBlock).Text(LOCTEXT("Bright", "Brightness when transparent (0 = same as green)")).Font(Font(11)) ]
+							+ SHorizontalBox::Slot().AutoWidth()
+							[
+								SNew(SBox).WidthOverride(90)
+								[
+									SNew(SSpinBox<float>).MinValue(-4.f).MaxValue(4.f).Delta(0.1f)
+									.Value_Lambda([WeakThis]() { return WeakThis.IsValid() ? WeakThis->Settings.Brightness : 0.f; })
+									.OnValueChanged_Lambda([WeakThis](float V) { if (WeakThis.IsValid()) { WeakThis->Settings.Brightness = V; WeakThis->ApplySettings(); } })
+								]
+							]
+							+ SHorizontalBox::Slot().AutoWidth().Padding(8, 0, 0, 0)
+							[ Button(TEXT("Re-measure"), [](ULeopardToolsSubsystem* S) { S->StartCalibration(); }) ]
+						]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Bounce lighting (adds green spill on green screen)"), &FLeopardAlertSettings::bBounceLight) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Reflections"), &FLeopardAlertSettings::bReflections) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Motion blur"), &FLeopardAlertSettings::bMotionBlur) ]

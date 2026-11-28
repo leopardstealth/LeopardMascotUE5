@@ -12,6 +12,8 @@ class IInputProcessor;
 struct FLeopardAlertSettings
 {
 	bool bTransparent = false;   // hide the green backdrop (OBS Game Capture + "Allow Transparency")
+	bool bFlipAlpha = true;      // UE's alpha reaches OBS inverted; flip it back (post-process material)
+	float Brightness = 0.f;      // extra exposure in stops, transparent mode only
 	bool bBounceLight = false;   // Lumen GI: off = no green bounce onto the mascot
 	bool bReflections = false;   // Lumen reflections
 	bool bMotionBlur = false;
@@ -49,6 +51,7 @@ public:
 	void SendCheer();
 	void CallCommandEvent(const TCHAR* EventName);
 	void CallNoArgEvent(const TCHAR* EventName);
+	void StartCalibration();
 	FString LastAction;
 
 protected:
@@ -64,4 +67,23 @@ private:
 	TSharedPtr<SWidget> MenuWidget;
 	TSharedPtr<SWidget> MenuContainer;
 	FTimerHandle ApplyTimer;
+
+	// Transparent mode locks exposure to what the camera used with the green backdrop
+	// (without the green, auto exposure brightens the mascot). Measured once, saved as ExposureBias.
+	void CalibrateTick();
+	float ReadExposure() const;
+	FTimerHandle CalTimer;
+	bool bCalibrating = false;
+	int32 CalStep = 0;          // 0 = waiting for auto exposure to settle on green, 1 = measuring manual bias 0
+	int32 CalTicks = 0;
+	int32 CalStable = 0;
+	float CalLast = 0.f;
+	float GreenExposure = 0.f;
+	bool bHaveBias = false;
+	float ExposureBias = 0.f;
+	bool bHaveOriginalPP = false;
+	uint8 OrigOverrideMethod = 0, OrigOverrideBias = 0, OrigOverridePhys = 0;
+	uint8 OrigMethod = 0;
+	float OrigBias = 0.f;
+	uint32 OrigPhys = 0;
 };
