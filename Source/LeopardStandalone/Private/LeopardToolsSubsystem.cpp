@@ -96,106 +96,7 @@ void ULeopardToolsSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	}
 	// The level Blueprint runs "t.maxfps" etc. in its BeginPlay; apply ours after it.
 	InWorld.GetTimerManager().SetTimer(ApplyTimer, FTimerDelegate::CreateUObject(this, &ULeopardToolsSubsystem::ApplySettings), 2.0f, false);
-	InWorld.GetTimerManager().SetTimer(GhostTimer, FTimerDelegate::CreateUObject(this, &ULeopardToolsSubsystem::GhostTick), 1.f / 120.f, true, 0.5f);
 }
-
-// ---------------------------------------------------------------- Destiny Ghost
-// Bits for what the alert Blueprint changes when an alert starts (mesh visibility, montages).
-uint32 ULeopardToolsSubsystem::AlertSignature(FString& OutTexts) const
-{
-	OutTexts.Reset();
-	AActor* Sign = SignActor.Get();
-	if (!Sign) return 0;
-	static FTextProperty* TextProp = FindFProperty<FTextProperty>(UTextRenderComponent::StaticClass(), TEXT("Text"));
-	uint32 Sig = 0, Bit = 0;
-	TInlineComponentArray<UPrimitiveComponent*> Comps(Sign);
-	Comps.Sort([](const UPrimitiveComponent& A, const UPrimitiveComponent& B) { return A.GetName() < B.GetName(); });
-	for (UPrimitiveComponent* C : Comps)
-	{
-		if (UTextRenderComponent* T = Cast<UTextRenderComponent>(C))
-		{
-			if (TextProp) { OutTexts += TextProp->GetPropertyValue_InContainer(T).ToString(); OutTexts += TEXT("|"); }
-			continue;
-		}
-		if (C->IsVisible() && Bit < 32) Sig |= 1u << Bit;
-		++Bit;
-		if (USkeletalMeshComponent* Sk = Cast<USkeletalMeshComponent>(C))
-		{
-			UAnimInstance* AI = Sk->GetAnimInstance();
-			if (AI && AI->IsAnyMontagePlaying() && Bit < 32) Sig |= 1u << Bit;
-			++Bit;
-		}
-	}
-	return Sig;
-}
-
-void ULeopardToolsSubsystem::GhostHop()
-{
-	if (UWorld* World = GetWorld())
-	{
-		const float Now = World->GetTimeSeconds();
-		if (Now - HopStart > 1.3f) HopStart = Now;
-	}
-}
-
-void ULeopardToolsSubsystem::GhostTick()
-{
-	UWorld* World = GetWorld();
-	if (!World) return;
-	if (!Ghost.IsValid() || !SignActor.IsValid())
-	{
-		for (TActorIterator<AActor> It(World); It; ++It)
-		{
-			const FString Cls = It->GetClass()->GetName();
-			if (!Ghost.IsValid() && Cls.Contains(TEXT("BP_Ghost")))
-			{
-				Ghost = *It;
-				GhostBaseRot = It->GetActorRotation();
-				GhostBaseY = It->GetActorLocation().Y;
-				if (USceneComponent* Root = It->GetRootComponent()) Root->SetMobility(EComponentMobility::Movable);
-			}
-			if (!SignActor.IsValid() && Cls.Contains(TEXT("LeopardMascot_Sign"))) SignActor = *It;
-		}
-		if (!Ghost.IsValid()) return;
-	}
-	const float Now = World->GetTimeSeconds();
-
-	// alert detection: baseline = the idle look 3 s after start
-	FString Texts;
-	const uint32 Sig = AlertSignature(Texts);
-	if (!bHaveBaseline)
-	{
-		if (Now > 3.f) { bHaveBaseline = true; BaseSig = LastSig = Sig; LastTexts = Texts; }
-	}
-	else
-	{
-		if ((Sig != LastSig && Sig != BaseSig) || Texts != LastTexts) GhostHop();
-		LastSig = Sig;
-		LastTexts = Texts;
-	}
-
-	const FLeopardAlertSettings& S = Settings;
-	FVector Loc(S.GhostX, GhostBaseY, S.GhostZ);
-	FRotator Rot = GhostBaseRot;
-	float Scale = 0.4f;
-	if (S.bGhostFloat)
-	{
-		Loc.Z += 1.5f * FMath::Sin(Now * 1.7f);
-		Rot.Yaw += 6.f * FMath::Sin(Now * 0.9f);
-	}
-	const float H = Now - HopStart;
-	if (H >= 0.f && H < 1.2f)
-	{
-		const float A = H / 1.2f;
-		Loc.Z += 10.f * FMath::Sin(PI * A);
-		Rot.Yaw += 360.f * FMath::SmoothStep(0.f, 1.f, A);
-		Scale *= 1.f + 0.15f * FMath::Sin(PI * A);
-	}
-	AActor* G = Ghost.Get();
-	G->SetActorLocationAndRotation(Loc, Rot);
-	G->SetActorScale3D(FVector(Scale));
-}
-
 void ULeopardToolsSubsystem::Deinitialize()
 {
 	CloseMenu();
@@ -225,6 +126,14 @@ void ULeopardToolsSubsystem::LoadSettings()
 	GConfig->GetFloat(GSection, TEXT("GhostX"), S.GhostX, Ini);
 	GConfig->GetFloat(GSection, TEXT("GhostZ"), S.GhostZ, Ini);
 	GConfig->GetBool(GSection, TEXT("GhostFloat"), S.bGhostFloat, Ini);
+	GConfig->GetBool(GSection, TEXT("FitSign"), S.bFitSign, Ini);
+	GConfig->GetBool(GSection, TEXT("TextFX"), S.bTextFX, Ini);
+	GConfig->GetFloat(GSection, TEXT("NeonGlow"), S.NeonGlow, Ini);
+	GConfig->GetBool(GSection, TEXT("Sparkles"), S.bSparkles, Ini);
+	GConfig->GetBool(GSection, TEXT("Confetti"), S.bConfetti, Ini);
+	GConfig->GetFloat(GSection, TEXT("LightStrength"), S.LightStrength, Ini);
+	GConfig->GetBool(GSection, TEXT("SmoothPoses"), S.bSmoothPoses, Ini);
+	GConfig->GetBool(GSection, TEXT("IdleVariety"), S.bIdleVariety, Ini);
 	GConfig->GetString(GSection, TEXT("TestName"), S.TestName, Ini);
 	GConfig->GetInt(GSection, TEXT("Tier"), S.Tier, Ini);
 	GConfig->GetInt(GSection, TEXT("Months"), S.Months, Ini);
@@ -248,6 +157,14 @@ void ULeopardToolsSubsystem::SaveSettings()
 	GConfig->SetFloat(GSection, TEXT("GhostX"), S.GhostX, Ini);
 	GConfig->SetFloat(GSection, TEXT("GhostZ"), S.GhostZ, Ini);
 	GConfig->SetBool(GSection, TEXT("GhostFloat"), S.bGhostFloat, Ini);
+	GConfig->SetBool(GSection, TEXT("FitSign"), S.bFitSign, Ini);
+	GConfig->SetBool(GSection, TEXT("TextFX"), S.bTextFX, Ini);
+	GConfig->SetFloat(GSection, TEXT("NeonGlow"), S.NeonGlow, Ini);
+	GConfig->SetBool(GSection, TEXT("Sparkles"), S.bSparkles, Ini);
+	GConfig->SetBool(GSection, TEXT("Confetti"), S.bConfetti, Ini);
+	GConfig->SetFloat(GSection, TEXT("LightStrength"), S.LightStrength, Ini);
+	GConfig->SetBool(GSection, TEXT("SmoothPoses"), S.bSmoothPoses, Ini);
+	GConfig->SetBool(GSection, TEXT("IdleVariety"), S.bIdleVariety, Ini);
 	GConfig->SetString(GSection, TEXT("TestName"), *S.TestName, Ini);
 	GConfig->SetInt(GSection, TEXT("Tier"), S.Tier, Ini);
 	GConfig->SetInt(GSection, TEXT("Months"), S.Months, Ini);
@@ -344,7 +261,7 @@ void ULeopardToolsSubsystem::ApplySettings()
 		PP.bOverride_MotionBlurAmount = true;
 		PP.MotionBlurAmount = S.bMotionBlur ? 0.5f : 0.0f;
 		PP.bOverride_BloomIntensity = true;
-		PP.BloomIntensity = FMath::Clamp(S.Bloom, 0.0f, 8.0f);
+		PP.BloomIntensity = FMath::Clamp(S.Bloom, 0.0f, 8.0f);   // FxTick raises it (bright pixels only) during alerts
 	}
 
 	if (IConsoleVariable* Fps = IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS")))
@@ -788,6 +705,45 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 							[ Button(TEXT("Ghost hop"), [](ULeopardToolsSubsystem* S) { S->GhostHop(); S->LastAction = TEXT("Ghost hop"); }) ]
 						]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Ghost floats gently"), &FLeopardAlertSettings::bGhostFloat) ]
+
+						// ---- alert look (changes 1-4)
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 4) [ Heading(TEXT("Alert look")) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Sign grows to fit the name (long names shrink)"), &FLeopardAlertSettings::bFitSign) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Neon text in tier colours + pop"), &FLeopardAlertSettings::bTextFX) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Sparkles"), &FLeopardAlertSettings::bSparkles) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Confetti"), &FLeopardAlertSettings::bConfetti) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Smooth moves between sitting / sign / sax"), &FLeopardAlertSettings::bSmoothPoses) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Idle variety (looks around, blinks, nods)"), &FLeopardAlertSettings::bIdleVariety) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+							[ SNew(STextBlock).Text(LOCTEXT("Neon", "Neon glow")).Font(Font(11)) ]
+							+ SHorizontalBox::Slot().AutoWidth()
+							[
+								SNew(SBox).WidthOverride(90)
+								[
+									SNew(SSpinBox<float>).MinValue(0.f).MaxValue(3.f).Delta(0.1f)
+									.Value_Lambda([WeakThis]() { return WeakThis.IsValid() ? WeakThis->Settings.NeonGlow : 0.f; })
+									.OnValueChanged_Lambda([WeakThis](float V) { if (WeakThis.IsValid()) { WeakThis->Settings.NeonGlow = V; } })
+									.OnValueCommitted_Lambda([WeakThis](float V, ETextCommit::Type) { if (WeakThis.IsValid()) { WeakThis->Settings.NeonGlow = V; WeakThis->SaveSettings(); } })
+								]
+							]
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(16, 0, 8, 0)
+							[ SNew(STextBlock).Text(LOCTEXT("Light", "Alert light")).Font(Font(11)) ]
+							+ SHorizontalBox::Slot().AutoWidth()
+							[
+								SNew(SBox).WidthOverride(90)
+								[
+									SNew(SSpinBox<float>).MinValue(0.f).MaxValue(3.f).Delta(0.1f)
+									.Value_Lambda([WeakThis]() { return WeakThis.IsValid() ? WeakThis->Settings.LightStrength : 0.f; })
+									.OnValueChanged_Lambda([WeakThis](float V) { if (WeakThis.IsValid()) { WeakThis->Settings.LightStrength = V; } })
+									.OnValueCommitted_Lambda([WeakThis](float V, ETextCommit::Type) { if (WeakThis.IsValid()) { WeakThis->Settings.LightStrength = V; WeakThis->SaveSettings(); } })
+								]
+							]
+							+ SHorizontalBox::Slot().AutoWidth().Padding(8, 0, 0, 0)
+							[ Button(TEXT("Preview effects"), [](ULeopardToolsSubsystem* S) { S->PreviewFX(); }) ]
+						]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Bounce lighting (adds green spill on green screen)"), &FLeopardAlertSettings::bBounceLight) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Reflections"), &FLeopardAlertSettings::bReflections) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Motion blur"), &FLeopardAlertSettings::bMotionBlur) ]

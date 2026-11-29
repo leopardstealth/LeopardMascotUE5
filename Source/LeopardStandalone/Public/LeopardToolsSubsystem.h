@@ -1,4 +1,5 @@
-// Leopard alert tools: F12 menu (test alerts + settings), transparent background, saved settings.
+// Leopard alert tools: F12 menu (test alerts + settings), transparent background, saved settings,
+// Ghost, fitted sign, text effects, alert light, smooth pose changes and idle variety.
 #pragma once
 
 #include "CoreMinimal.h"
@@ -7,6 +8,15 @@
 
 class SWidget;
 class IInputProcessor;
+class UTextRenderComponent;
+class UStaticMeshComponent;
+class USkeletalMeshComponent;
+class UInstancedStaticMeshComponent;
+class UMaterialInstanceDynamic;
+class UMaterialInterface;
+class UMaterialParameterCollection;
+class UCineCameraComponent;
+struct FLeoPoseData;
 
 // Settings shown in the F12 menu. Saved to GameUserSettings.ini, section [LeopardAlert].
 struct FLeopardAlertSettings
@@ -25,6 +35,18 @@ struct FLeopardAlertSettings
 	float GhostZ = 24.f;
 	bool bGhostFloat = true;
 
+	// change 4: sign
+	bool bFitSign = true;        // board grows to fit the name; very long names shrink
+	// change 3: text effects
+	bool bTextFX = true;         // neon tier colours + pop
+	float NeonGlow = 1.0f;       // glow around the neon text (bloom on bright pixels only)
+	bool bSparkles = true;
+	bool bConfetti = true;
+	float LightStrength = 1.0f;  // coloured light from the sign onto the leopard and props
+	// changes 1 + 2: animation
+	bool bSmoothPoses = true;    // blend between sitting / sign / sax instead of snapping
+	bool bIdleVariety = true;    // head turns, glances, nods, blinks, brow raises while idle
+
 	// test alert inputs (also remembered)
 	FString TestName = TEXT("TestViewer");
 	int32 Tier = 1;              // 0 = Prime, 1..3
@@ -33,14 +55,26 @@ struct FLeopardAlertSettings
 	int32 Bits = 100;
 };
 
+// What the alert currently playing is (read from Artdeck's event queue).
+struct FLeoAlert
+{
+	int32 Kind = 0;       // 0 unknown, 1 sub, 2 resub, 3 gift, 4 gift bomb, 5 cheer
+	int32 Tier = 1;       // 0 prime, 1..3
+	int32 Bits = 0;
+	int32 Count = 0;
+	FString Name;
+};
+
 UCLASS()
-class ULeopardToolsSubsystem : public UWorldSubsystem
+class ULeopardToolsSubsystem : public UTickableWorldSubsystem
 {
 	GENERATED_BODY()
 
 public:
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 	virtual void Deinitialize() override;
+	virtual void Tick(float DeltaTime) override;
+	virtual TStatId GetStatId() const override;
 
 	void ToggleMenu();
 	bool IsMenuOpen() const { return MenuWidget.IsValid(); }
@@ -62,6 +96,7 @@ public:
 	void CallNoArgEvent(const TCHAR* EventName);
 	void StartCalibration();
 	void GhostHop();
+	void PreviewFX();
 	FString LastAction;
 
 protected:
@@ -98,17 +133,90 @@ private:
 	float OrigBias = 0.f;
 	uint32 OrigPhys = 0;
 
-	// Ghost
-	void GhostTick();
-	uint32 AlertSignature(FString& OutTexts) const;
-	FTimerHandle GhostTimer;
+	// ---------------- scene lookup
+	void FindScene();
+	bool bSceneFound = false;
 	TWeakObjectPtr<AActor> Ghost;
 	TWeakObjectPtr<AActor> SignActor;
+	TWeakObjectPtr<USkeletalMeshComponent> SignMesh, BaseMesh, SaxMesh;
+	TWeakObjectPtr<UCineCameraComponent> CamComp;
+
+	// ---------------- Ghost
+	void GhostTick(float Now);
+	uint32 AlertSignature(FString& OutTexts) const;
 	FRotator GhostBaseRot = FRotator::ZeroRotator;
 	float GhostBaseY = 5.f;
-	float GhostTime = 0.f;
 	float HopStart = -100.f;
 	bool bHaveBaseline = false;
 	uint32 BaseSig = 0, LastSig = 0;
 	FString LastTexts;
+
+	// ---------------- alert tracking (Artdeck's level Blueprint queue)
+	void TrackAlerts(float Now);
+	void OnAlertStart(float Now);
+	void OnAlertEnd(float Now);
+	void LogLine(const FString& Line) const;
+	bool bPropsSearched = false;
+	class FBoolProperty* RunningProp = nullptr;
+	class FArrayProperty* QueueProp = nullptr;
+	bool bAlertRunning = false;
+	bool bUseSignatureFallback = false;
+	float AlertStart = -100.f;
+	float AlertEnd = -100.f;
+	FLeoAlert Current;
+	TArray<FLeoAlert> Pending;
+	TSet<FString> SeenIds;
+
+	// ---------------- sign + texts
+	struct FTextInfo
+	{
+		TWeakObjectPtr<UTextRenderComponent> Comp;
+		FColor OrigColor;
+		float OrigSize = 1.f;
+		FVector OrigScale = FVector::OneVector;
+		UMaterialInstanceDynamic* Neon = nullptr;   // kept alive by KeepAlive
+		float LimitLocal = 0.f;                     // max text width (local units) before shrinking; 0 = board decides
+	};
+	void SetupSignAndTexts();
+	void TextTick(float Now, float Dt);
+	TArray<FTextInfo> Texts;    // 0 USERNAME, 1 ACTION NAME, 2 USERNAME_Case, 3 Has Gifted, 4 SUBS AMOUNT
+	TWeakObjectPtr<UStaticMeshComponent> BoardFrame, BoardInner, BoardOutline;
+	FTransform UserTextRel;
+	float BoardInnerW = 0.f;    // current inner width, local units
+	bool bSignSetup = false;
+
+	// ---------------- sparkles + confetti + light
+	struct FLeoParticle
+	{
+		FVector P, V;
+		FRotator R, RV;
+		FVector Size;
+		FLinearColor C;
+		float Born = 0.f, Life = 1.f, Phase = 0.f, Glow = 1.f;
+		bool bSparkle = false;
+	};
+	void FxTick(float Now, float Dt);
+	void SpawnConfetti(const FVector& At, int32 N, const FLinearColor& Main);
+	FVector AlertAnchor() const;
+	FLinearColor AlertColor() const;
+	TWeakObjectPtr<UInstancedStaticMeshComponent> FxISM;
+	TArray<FLeoParticle> Particles;
+	float NextSparkle = 0.f;
+	int32 LastInstanceCount = -1;
+	float ConfettiAt = -1.f;
+	float PreviewUntil = -100.f;
+	float SignShownAt = -100.f;
+	bool bSignWasShown = false;
+	float LastLight = -1.f;
+
+	// ---------------- poses (changes 1 + 2)
+	void SetupPoses();
+	void PoseTick(float Now, float Dt);
+	void OnBonesFinalized(TWeakObjectPtr<USkeletalMeshComponent> Comp);
+	TSharedPtr<FLeoPoseData> Pose;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UObject>> KeepAlive;
+	UPROPERTY()
+	TObjectPtr<UMaterialParameterCollection> MPC;
 };
