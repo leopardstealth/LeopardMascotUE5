@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "TwitchChatConnector.h"   // TwiWorks: FTwitchSubscription, FTwitchCheer, delegates
 #include "LeopardToolsSubsystem.generated.h"
 
 class SWidget;
@@ -166,6 +167,7 @@ private:
 	FLeoAlert Current;
 	TArray<FLeoAlert> Pending;
 	TSet<FString> SeenIds;
+	TArray<FString> LastQueueKeys;   // queue as seen last tick; new items = what was appended since
 
 	// ---------------- sign + texts
 	struct FTextInfo
@@ -176,7 +178,21 @@ private:
 		FVector OrigScale = FVector::OneVector;
 		UMaterialInstanceDynamic* Neon = nullptr;   // kept alive by KeepAlive
 		float LimitLocal = 0.f;                     // max text width (local units) before shrinking; 0 = board decides
+		FTransform OrigRel;
 	};
+	UMaterialInterface* BoardMatIn = nullptr;   // kept alive by KeepAlive
+	UMaterialInterface* BoardMatDark = nullptr;
+
+	// sax flies between the case and his hands instead of teleporting
+	void SaxTick(float Now);
+	TWeakObjectPtr<UStaticMeshComponent> CaseSax;   // SM_Instrument1 (outline SM_Instrument2 is its child)
+	FTransform CaseSaxRel;
+	bool bSaxWasShown = false;
+	int32 SaxFlight = 0;        // 0 none, 1 case -> hands, 2 hands -> case
+	float SaxFlightStart = -100.f;
+	FTransform SaxFrom;
+	FVector LastHands = FVector::ZeroVector;
+	TArray<UMaterialInterface*> SaxMats, SaxOutlineMats;
 	void SetupSignAndTexts();
 	void TextTick(float Now, float Dt);
 	TArray<FTextInfo> Texts;    // 0 USERNAME, 1 ACTION NAME, 2 USERNAME_Case, 3 Has Gifted, 4 SUBS AMOUNT
@@ -214,6 +230,45 @@ private:
 	void PoseTick(float Now, float Dt);
 	void OnBonesFinalized(TWeakObjectPtr<USkeletalMeshComponent> Comp);
 	TSharedPtr<FLeoPoseData> Pose;
+
+	// ---------------- full names: Artdeck shortens names before they reach its queue ("THISISAVERYLO-"), so we
+	// pass TwiWorks' sub/cheer events through ourselves, note the full name, and hand them on unchanged.
+	UFUNCTION() void HandleTwitchSub(FTwitchSubscription Sub);
+	UFUNCTION() void HandleTwitchCheer(FTwitchCheer Cheer);
+	void HookTwitch(float Now);
+	void UnhookTwitch();
+	void NoteName(const FString& N);
+	TArray<FString> RecentNames;
+	float NextHookCheck = 0.f;
+	TWeakObjectPtr<UTwitchChatConnector> HookedConn;
+	FTwitchNewSubscriptionDelegate OrigSubDelegate;
+	FTwitchCheerDelegate OrigCheerDelegate;
+
+	// ---------------- test mode (-LeoTest): scripted alerts, frame capture, report, then quit (LeopardTest.cpp)
+public:
+	bool IsTestMode() const { return bTest; }
+private:
+	void TestBegin();
+	void TestTick(float Now);
+	bool TestRunStep(const FString& Line, float Now);
+	void TestCapture(float Now, bool bFull, const FString& Label);
+	void TestReport(float Now, const FString& FrameFile, const FString& Label);
+	void TestDumpScene();
+	void TestWrite(const FString& Line);
+	bool bTest = false;
+	FString TestOut;
+	TArray<FString> TestSteps;
+	int32 TestStep = 0;
+	float TestNext = 4.f;
+	float TestIdleSince = -1.f;
+	float TestIdleUntil = -1.f;
+	float TestMaxTime = 400.f;
+	int32 TestFrames = 0;
+	int32 TestEvery = 3;        // capture every Nth frame (30 fps fixed -> 10 fps)
+	uint64 TestFrameNo = 0;
+	FString TestLabel;
+	FString TestLastTexts;
+	class FArchive* TestFile = nullptr;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UObject>> KeepAlive;

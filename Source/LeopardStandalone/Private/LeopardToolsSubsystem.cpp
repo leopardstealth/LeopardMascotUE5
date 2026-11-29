@@ -85,6 +85,7 @@ void ULeopardToolsSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
 	Super::OnWorldBeginPlay(InWorld);
 	LoadSettings();
+	TestBegin();
 	if (!ViewExt.IsValid())
 	{
 		ViewExt = FSceneViewExtensions::NewExtension<FLeopardViewExt>();
@@ -99,6 +100,7 @@ void ULeopardToolsSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 }
 void ULeopardToolsSubsystem::Deinitialize()
 {
+	UnhookTwitch();
 	CloseMenu();
 	if (KeyProcessor.IsValid() && FSlateApplication::IsInitialized())
 	{
@@ -268,7 +270,7 @@ void ULeopardToolsSubsystem::ApplySettings()
 	{
 		Fps->Set((float)FMath::Clamp(S.MaxFps, 10, 240), ECVF_SetByConsole);
 	}
-	SaveSettings();
+	if (!bTest) SaveSettings();   // test runs never change his saved settings
 }
 
 // ---------------------------------------------------------------- exposure calibration
@@ -380,6 +382,7 @@ void ULeopardToolsSubsystem::SendSub(bool bResub)
 {
 	FTwitchSubscription Sub;
 	Sub.Author = MakeAuthor(Settings.TestName);
+	NoteName(Settings.TestName);
 	Sub.bWasNewSub = !bResub;
 	Sub.bWasResub = bResub;
 	Sub.NumMonthsSubscribed = bResub ? FMath::Max(2, Settings.Months) : 1;
@@ -393,6 +396,7 @@ void ULeopardToolsSubsystem::SendGift(bool bBomb)
 {
 	FTwitchSubscription Sub;
 	Sub.Author = MakeAuthor(Settings.TestName);
+	NoteName(Settings.TestName);
 	Sub.bWasGift = true;
 	Sub.NumMonthsSubscribed = 1;
 	Sub.SubscriptionType = TierToType(FMath::Max(1, Settings.Tier));
@@ -408,6 +412,7 @@ void ULeopardToolsSubsystem::SendCheer()
 {
 	FTwitchCheer Cheer;
 	Cheer.Message.Author = MakeAuthor(Settings.TestName);
+	NoteName(Settings.TestName);
 	Cheer.Message.MessageBody = FString::Printf(TEXT("Cheer%d test"), Settings.Bits);
 	Cheer.Bits = FMath::Max(1, Settings.Bits);
 	const bool bOk = CallLevelEvent(GetWorld(), TEXT("OnCheer"), [&](FProperty* P, void* V) { FillStruct(P, V, Cheer); });

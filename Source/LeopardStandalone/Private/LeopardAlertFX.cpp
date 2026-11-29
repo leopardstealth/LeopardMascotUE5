@@ -21,6 +21,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "UObject/UnrealType.h"
+#include "UObject/UObjectIterator.h"
 
 // ================================================================ pose data (changes 1 + 2)
 struct FLeoCompData
@@ -31,6 +32,8 @@ struct FLeoCompData
 	int32 NumBones = 0;
 	TArray<FName> Names;
 	TArray<TArray<int32>> Kids;
+	TArray<int32> Par;
+	TArray<FTransform> LastIn, LastOut;   // pose before / after our changes (to undo them when the animation didn't refresh)
 	TMap<FName, int32> Index;
 	FDelegateHandle Handle;
 };
@@ -64,6 +67,20 @@ struct FLeoPoseData
 };
 
 static const float GTransDur = 0.45f;
+
+// test-only switches (LeopardTest.cpp "dbg <key> <value>" / "behave <n>")
+static int32 GForceB = -2;   // -2 random, -1 rest, 0..8 hold that idle move
+static bool GDbgRot = true, GDbgBrow = true, GDbgFace2 = false, GDbgStale = true;
+static int32 GDbgPivot = 1;   // 0 neck 40% + head 60%, 1 whole turn at the neck, 2 whole turn at the chest
+void LeoSetDebug(const FString& Key, float V)
+{
+	if (Key == TEXT("behave")) GForceB = (int32)V;
+	else if (Key == TEXT("rot")) GDbgRot = V != 0.f;
+	else if (Key == TEXT("brow")) GDbgBrow = V != 0.f;
+	else if (Key == TEXT("face2")) GDbgFace2 = V != 0.f;
+	else if (Key == TEXT("stale")) GDbgStale = V != 0.f;
+	else if (Key == TEXT("pivot")) GDbgPivot = (int32)V;
+}
 
 // ================================================================ helpers
 static FString NormName(const FString& In)
@@ -134,7 +151,8 @@ void ULeopardToolsSubsystem::LogLine(const FString& Line) const
 {
 	const UWorld* World = GetWorld();
 	const FString Stamp = FString::Printf(TEXT("[%s %.2f] "), *FDateTime::Now().ToString(TEXT("%H:%M:%S")), World ? World->GetTimeSeconds() : 0.f);
-	FFileHelper::SaveStringToFile(Stamp + Line + LINE_TERMINATOR, *(FPaths::ProjectSavedDir() / TEXT("LeopardAlertFX.log")),
+	const FString Path = bTest ? TestOut / TEXT("alertfx.log") : FPaths::ProjectSavedDir() / TEXT("LeopardAlertFX.log");
+	FFileHelper::SaveStringToFile(Stamp + Line + LINE_TERMINATOR, *Path,
 		FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), FILEWRITE_Append);
 }
 
@@ -152,11 +170,14 @@ void ULeopardToolsSubsystem::Tick(float DeltaTime)
 	const float Dt = FMath::Clamp(DeltaTime, 0.f, 0.1f);
 	if (!bSceneFound) FindScene();
 	if (!bSceneFound) return;
+	HookTwitch(Now);
 	TrackAlerts(Now);
 	GhostTick(Now);
 	TextTick(Now, Dt);
 	FxTick(Now, Dt);
 	PoseTick(Now, Dt);
+	SaxTick(Now);
+	if (bTest) TestTick(Now);
 }
 
 void ULeopardToolsSubsystem::FindScene()
@@ -249,13 +270,29 @@ void ULeopardToolsSubsystem::TrackAlerts(float Now)
 				PRecip = FindPropPrefix(St, TEXT("Recipient"));
 			}
 			FScriptArrayHelper H(QueueProp, QueueProp->ContainerPtrToValuePtr<void>(LSA));
+			// Artdeck's UniqueID is always 0, so identical alerts look the same: work out what was appended since
+			// last tick (old queue minus what was taken from the front must be the start of the new queue).
+			TArray<FString> Keys;
 			for (int32 i = 0; i < H.Num(); ++i)
 			{
 				const uint8* Item = H.GetRawPtr(i);
-				FString Id = PId ? PropString(PId, Item) : FString();
-				if (Id.IsEmpty() || Id == TEXT("0")) Id = PropString(PUser, Item) + PropString(PType, Item) + PropString(PCheer, Item) + PropString(PGift, Item) + PropString(PMonths, Item);
-				if (SeenIds.Contains(Id)) continue;
-				SeenIds.Add(Id);
+				Keys.Add(PropString(PId, Item) + TEXT("|") + PropString(PType, Item) + TEXT("|") + PropString(PUser, Item) + TEXT("|") + PropString(PMonths, Item) + TEXT("|") +
+					PropString(PCheer, Item) + TEXT("|") + PropString(PGift, Item) + TEXT("|") + PropString(PTier, Item) + TEXT("|") + PropString(PRecip, Item));
+			}
+			int32 Kept = 0;
+			for (int32 Drop = 0; Drop <= LastQueueKeys.Num(); ++Drop)
+			{
+				const int32 N = LastQueueKeys.Num() - Drop;
+				if (N > Keys.Num()) continue;
+				bool bMatch = true;
+				for (int32 k = 0; k < N && bMatch; ++k) bMatch = LastQueueKeys[Drop + k] == Keys[k];
+				if (bMatch) { Kept = N; break; }
+			}
+			LastQueueKeys = Keys;
+			for (int32 i = Kept; i < H.Num(); ++i)
+			{
+				const uint8* Item = H.GetRawPtr(i);
+				const FString Id = Keys[i];
 				FLeoAlert A;
 				A.Name = PropString(PUser, Item);
 				const FString Type = PropString(PType, Item);
@@ -269,7 +306,8 @@ void ULeopardToolsSubsystem::TrackAlerts(float Now)
 				const FString TL = Type.ToLower();
 				if (A.Bits > 0 || TL.Contains(TEXT("cheer"))) A.Kind = 5;
 				else if (bBomb || A.Count > 1 || TL.Contains(TEXT("bomb"))) A.Kind = 4;
-				else if (!Recip.IsEmpty() || TL.Contains(TEXT("gift"))) A.Kind = 3;
+				// Artdeck fills Recipient with the user's own name for plain subs, so only a different name means a gift
+				else if ((!Recip.IsEmpty() && !Recip.Equals(A.Name, ESearchCase::IgnoreCase)) || TL.Contains(TEXT("gift"))) A.Kind = 3;
 				else if (bResub || Months > 1 || TL.Contains(TEXT("resub"))) A.Kind = 2;
 				else A.Kind = 1;
 				const FString TU = TierS.ToUpper();
@@ -281,7 +319,6 @@ void ULeopardToolsSubsystem::TrackAlerts(float Now)
 				if (TL.Contains(TEXT("03")) || TL.Contains(TEXT("tier3"))) A.Tier = 3;
 				Pending.Add(A);
 				if (Pending.Num() > 30) Pending.RemoveAt(0);
-				if (SeenIds.Num() > 2000) SeenIds.Reset();
 				LogLine(FString::Printf(TEXT("Queued: id=%s type=%s user=%s tier=%s months=%lld bits=%d gifts=%d resub=%d bomb=%d recip=%s -> kind %d tier %d"),
 					*Id, *Type, *A.Name, *TierS, Months, A.Bits, A.Count, bResub, bBomb, *Recip, A.Kind, A.Tier));
 			}
@@ -333,25 +370,89 @@ FLinearColor ULeopardToolsSubsystem::AlertColor() const
 {
 	switch (Current.Kind)
 	{
+	// fully saturated (linear) so they survive the glow and tone mapping; pastels read as white on screen
 	case 5:
-		if (Current.Bits >= 10000) return FLinearColor(1.f, 0.15f, 0.15f);
-		if (Current.Bits >= 5000) return FLinearColor(0.2f, 0.5f, 1.f);
-		if (Current.Bits >= 1000) return FLinearColor(0.1f, 1.f, 0.6f);
-		if (Current.Bits >= 100) return FLinearColor(0.7f, 0.3f, 1.f);
-		return FLinearColor(0.8f, 0.8f, 0.9f);
-	case 3: case 4: return FLinearColor(1.f, 0.35f, 0.75f);
+		if (Current.Bits >= 10000) return FLinearColor(1.f, 0.02f, 0.02f);
+		if (Current.Bits >= 5000) return FLinearColor(0.02f, 0.25f, 1.f);
+		if (Current.Bits >= 1000) return FLinearColor(0.02f, 1.f, 0.25f);
+		if (Current.Bits >= 100) return FLinearColor(0.45f, 0.03f, 1.f);
+		return FLinearColor(0.6f, 0.6f, 0.7f);
+	case 3: case 4: return FLinearColor(1.f, 0.05f, 0.45f);
 	case 1: case 2:
 		switch (Current.Tier)
 		{
-		case 0: return FLinearColor(0.2f, 0.6f, 1.f);
-		case 2: return FLinearColor(0.1f, 1.f, 0.9f);
-		case 3: return FLinearColor(1.f, 0.8f, 0.1f);
-		default: return FLinearColor(0.65f, 0.3f, 1.f);
+		case 0: return FLinearColor(0.02f, 0.35f, 1.f);
+		case 2: return FLinearColor(0.f, 0.9f, 1.f);
+		case 3: return FLinearColor(1.f, 0.55f, 0.f);
+		default: return FLinearColor(0.45f, 0.03f, 1.f);
 		}
-	default: return FLinearColor(1.f, 0.8f, 0.1f);
+	default: return FLinearColor(1.f, 0.55f, 0.f);
 	}
 }
 
+// ================================================================ full names via TwiWorks pass-through
+void ULeopardToolsSubsystem::NoteName(const FString& N)
+{
+	const FString T = N.TrimStartAndEnd();
+	if (T.IsEmpty()) return;
+	RecentNames.Remove(T);
+	RecentNames.Add(T);
+	if (RecentNames.Num() > 30) RecentNames.RemoveAt(0);
+}
+
+void ULeopardToolsSubsystem::HookTwitch(float Now)
+{
+	if (Now < NextHookCheck) return;
+	NextHookCheck = Now + 1.f;
+	for (TObjectIterator<UTwitchChatConnector> It; It; ++It)
+	{
+		UTwitchChatConnector* C = *It;
+		if (!IsValid(C) || C->HasAnyFlags(RF_ClassDefaultObject)) continue;
+		if (HookedConn.IsValid() && HookedConn.Get() != C) continue;   // one connection only
+		bool bHooked = false;
+		if (C->OnNewSubscription.IsBound() && C->OnNewSubscription.GetUObject() != this)
+		{
+			OrigSubDelegate = C->OnNewSubscription;
+			C->OnNewSubscription.BindUFunction(this, GET_FUNCTION_NAME_CHECKED(ULeopardToolsSubsystem, HandleTwitchSub));
+			bHooked = true;
+		}
+		if (C->OnCheer.IsBound() && C->OnCheer.GetUObject() != this)
+		{
+			OrigCheerDelegate = C->OnCheer;
+			C->OnCheer.BindUFunction(this, GET_FUNCTION_NAME_CHECKED(ULeopardToolsSubsystem, HandleTwitchCheer));
+			bHooked = true;
+		}
+		if (bHooked)
+		{
+			HookedConn = C;
+			LogLine(FString::Printf(TEXT("Twitch pass-through on: subs -> %s.%s, cheers -> %s.%s"),
+				OrigSubDelegate.GetUObject() ? *OrigSubDelegate.GetUObject()->GetName() : TEXT("-"), *OrigSubDelegate.GetFunctionName().ToString(),
+				OrigCheerDelegate.GetUObject() ? *OrigCheerDelegate.GetUObject()->GetName() : TEXT("-"), *OrigCheerDelegate.GetFunctionName().ToString()));
+		}
+	}
+}
+
+void ULeopardToolsSubsystem::UnhookTwitch()
+{
+	if (UTwitchChatConnector* C = HookedConn.Get())
+	{
+		if (C->OnNewSubscription.GetUObject() == this) C->OnNewSubscription = OrigSubDelegate;
+		if (C->OnCheer.GetUObject() == this) C->OnCheer = OrigCheerDelegate;
+	}
+	HookedConn.Reset();
+}
+
+void ULeopardToolsSubsystem::HandleTwitchSub(FTwitchSubscription Sub)
+{
+	NoteName(Sub.Author.DisplayName);
+	OrigSubDelegate.ExecuteIfBound(Sub);   // Artdeck's OnSub, unchanged
+}
+
+void ULeopardToolsSubsystem::HandleTwitchCheer(FTwitchCheer Cheer)
+{
+	NoteName(Cheer.Message.Author.DisplayName);
+	OrigCheerDelegate.ExecuteIfBound(Cheer);
+}
 // ================================================================ Ghost
 void ULeopardToolsSubsystem::GhostHop()
 {
@@ -413,6 +514,7 @@ void ULeopardToolsSubsystem::SetupSignAndTexts()
 		Info.OrigColor = T->TextRenderColor;
 		Info.OrigSize = T->WorldSize;
 		Info.OrigScale = T->GetRelativeScale3D();
+		Info.OrigRel = T->GetRelativeTransform();
 		Info.LimitLocal = (i == 2) ? 8.2f : (i >= 3 ? 9.f : 0.f);
 		if (NeonMat)
 		{
@@ -433,7 +535,30 @@ void ULeopardToolsSubsystem::SetupSignAndTexts()
 	UMaterialInterface* MatLine = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_EyesBlack.MI_Cellshaded_EyesBlack"));
 	LogLine(FString::Printf(TEXT("Sign setup: mesh=%d user=%d cube=%d empty=%d in=%d out=%d line=%d neon=%d"), SM != nullptr, User != nullptr, Cube != nullptr,
 		Empty != nullptr, MatIn != nullptr, MatOut != nullptr, MatLine != nullptr, NeonMat != nullptr));
+	// the sax lying in the case (flies to his hands instead of teleporting)
+	CaseSax = FindCompNamed<UStaticMeshComponent>(A, TEXT("SM_Instrument1"));
+	if (CaseSax.IsValid()) CaseSaxRel = CaseSax->GetRelativeTransform();
+	if (USkeletalMeshComponent* Sax = SaxMesh.Get())
+	{
+		for (int32 m = 0; m < 3 && m < Sax->GetNumMaterials(); ++m) SaxMats.Add(Sax->GetMaterial(m));
+		TArray<USceneComponent*> SK;
+		Sax->GetChildrenComponents(false, SK);
+		for (USceneComponent* K : SK)
+		{
+			if (USkeletalMeshComponent* O = Cast<USkeletalMeshComponent>(K)) { for (int32 m = 0; m < 3 && m < O->GetNumMaterials(); ++m) SaxOutlineMats.Add(O->GetMaterial(m)); }
+		}
+		for (UMaterialInterface* M : SaxMats) KeepAlive.Add(M);
+		for (UMaterialInterface* M : SaxOutlineMats) KeepAlive.Add(M);
+	}
+
 	if (!SM || !User || !Cube || !Empty || !MatIn || !MatOut) return;
+	BoardMatIn = MatIn;
+	// M_LeopardFX on a plain mesh = unlit black (no per-instance data), so the alert light can't tint the board
+	BoardMatDark = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/LeopardTools/M_LeopardFX.M_LeopardFX"));
+	if (!BoardMatDark) BoardMatDark = MatLine ? MatLine : MatOut;
+	KeepAlive.Add(MatIn);
+	KeepAlive.Add(BoardMatDark);
+	KeepAlive.Add(Empty);
 
 	UserTextRel = User->GetRelativeTransform();
 	const FName Socket = User->GetAttachSocketName();
@@ -490,19 +615,25 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		UTextRenderComponent* Tc = Info.Comp.Get();
 		if (!Tc) continue;
 
-		// full name instead of Artdeck's shortened one (long names shrink to fit instead)
-		if (S.bFitSign && bAlertRunning && !FullName.IsEmpty() && (i == 0 || i == 2))
+		// full name instead of Artdeck's shortened one ("THISISAVERYLO-"); long names shrink to fit instead
+		if (S.bFitSign && bAlertRunning && (!FullName.IsEmpty() || RecentNames.Num() > 0) && (i == 0 || i == 2))
 		{
 			FString Cur = GetTextOf(Tc).ToString().TrimStartAndEnd();
 			Cur.RemoveFromEnd(TEXT("..."));
 			Cur.RemoveFromEnd(TEXT("…"));
-			if (Cur.Len() >= 3 && Cur.Len() < FullName.Len() && FullName.StartsWith(Cur, ESearchCase::IgnoreCase))
+			Cur.RemoveFromEnd(TEXT("-"));
+			FString Best = FullName;
+			for (int32 n = RecentNames.Num() - 1; n >= 0; --n)
 			{
-				Tc->SetText(FText::FromString(FullName));
+				if (RecentNames[n].Len() > Best.Len() && RecentNames[n].StartsWith(Cur, ESearchCase::IgnoreCase)) { Best = RecentNames[n].ToUpper(); break; }
+			}
+			if (Cur.Len() >= 3 && Cur.Len() < Best.Len() && Best.StartsWith(Cur, ESearchCase::IgnoreCase))
+			{
+				Tc->SetText(FText::FromString(Best));
 			}
 		}
 
-		// colour + neon
+		// colour + neon (saturated colours on a dark board; the glow comes from bloom on pixels brighter than 1)
 		FColor Want = Info.OrigColor;
 		float Glow = 1.f;
 		if (bFx)
@@ -510,13 +641,11 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 			FLinearColor L;
 			switch (i)
 			{
-			case 0: case 2: L = Col; break;
-			case 1: L = FMath::Lerp(FLinearColor::White, Col, 0.25f); break;
-			case 4: L = FMath::Lerp(Col, FLinearColor::White, 0.3f); break;
-			default: L = FLinearColor(Info.OrigColor); break;
+			case 1: case 3: L = FMath::Lerp(Col, FLinearColor::White, 0.3f); break;
+			default: L = Col; break;
 			}
 			Want = L.ToFColor(true);
-			Glow = 2.f + 0.5f * FMath::Sin(T * 6.f);
+			Glow = 1.6f + 0.3f * FMath::Sin(T * 6.f);
 		}
 		if (Tc->TextRenderColor != Want) Tc->SetTextRenderColor(Want);
 		if (Info.Neon) Info.Neon->SetScalarParameterValue(TEXT("Glow"), Glow);
@@ -538,14 +667,26 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		const float Want = (Natural > Allowed && Natural > 0.f) ? Info.OrigSize * Allowed / Natural : Info.OrigSize;
 		if (FMath::Abs(Tc->WorldSize - Want) > 1e-3f) Tc->SetWorldSize(Want);
 	};
+	// how far the text reaches above its origin, by vertical alignment
+	auto Above = [](const UTextRenderComponent* Tc, float H) -> float
+	{
+		switch (Tc->VerticalAlignment)
+		{
+		case EVRTA_TextTop: case EVRTA_QuadTop: return 0.f;
+		case EVRTA_TextBottom: return H;
+		default: return 0.5f * H;
+		}
+	};
 
 	USkeletalMeshComponent* SM = SignMesh.Get();
 	const bool bSignShown = SM && SM->IsVisible();
 	if (bSignShown && !bSignWasShown) SignShownAt = Now;
 	bSignWasShown = bSignShown;
 
-	if (bSignSetup && Texts.Num() >= 2)
+	if (bSignSetup && Texts.Num() >= 2 && Texts[0].Comp.IsValid() && Texts[1].Comp.IsValid())
 	{
+		UTextRenderComponent* UserT = Texts[0].Comp.Get();
+		UTextRenderComponent* ActT = Texts[1].Comp.Get();
 		const float N0 = Natural(Texts[0]);
 		const float N1 = Natural(Texts[1]);
 		const float Need = FMath::Max(N0, N1) + GMargin;
@@ -554,19 +695,52 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		SetSize(Texts[0], N0, BoardInnerW - GMargin);
 		SetSize(Texts[1], N1, BoardInnerW - GMargin);
 
+		// vertical layout in the name's frame: the action text (1-3 lines) starts below the name instead of
+		// overlapping it, and the board grows down to hold every line
+		const float UserH = UserT->GetTextLocalSize().Z;
+		const float ActH = ActT->GetTextLocalSize().Z;
+		const float UserTop = Above(UserT, UserH);
+		const float UserBottom = UserTop - UserH;
+		FTransform AU = Texts[1].OrigRel * UserTextRel.Inverse();
+		const float ActTop0 = AU.GetLocation().Z + Above(ActT, ActH);
+		const float Shift = FMath::Min(0.f, (UserBottom - 0.25f) - ActTop0);
+		const float ActBottom = ActTop0 + Shift - ActH;
+		// his hands hold the bottom edge, so a taller text block lifts the name and grows the board upward
+		const float OrigBottom = GBoardCenter.Z - 0.5f * GInnerH;
+		const float Lift = FMath::Clamp((OrigBottom + 0.35f) - ActBottom, 0.f, 8.f);
+		AU.AddToTranslation(FVector(0.f, 0.f, Shift + Lift));
+		const FVector WantLoc = (AU * UserTextRel).GetLocation();
+		if (!ActT->GetRelativeLocation().Equals(WantLoc, 1e-3)) ActT->SetRelativeLocation(WantLoc);
+		const FVector UserLoc = (FTransform(FVector(0.f, 0.f, Lift)) * UserTextRel).GetLocation();
+		if (!UserT->GetRelativeLocation().Equals(UserLoc, 1e-3)) UserT->SetRelativeLocation(UserLoc);
+		const float InTop = FMath::Max(GBoardCenter.Z + 0.5f * GInnerH, UserTop + Lift + 0.5f);
+		const float InBot = FMath::Max(InTop - 14.f, FMath::Min(OrigBottom, ActBottom + Lift - 0.6f));
+		const float InH = InTop - InBot;
+		const float InCZ = 0.5f * (InTop + InBot);
+		if (bSignShown && Now - SignShownAt >= 0.5f && Now - SignShownAt < 0.5f + Dt)
+			LogLine(FString::Printf(TEXT("Layout: userH %.2f actH %.2f valign %d/%d actTop0 %.2f shift %.2f lift %.2f actBottom %.2f inner %.2f..%.2f actX %.2f"), UserH, ActH, (int32)UserT->VerticalAlignment, (int32)ActT->VerticalAlignment, ActTop0, Shift, Lift, ActBottom, InBot, InTop, AU.GetLocation().X));
+		// board sits clearly behind every text (lower lines were hidden behind it when the sign tilts)
+		const float Back = FMath::Min(0.f, AU.GetLocation().X);
+
 		const float Open = S.bSmoothPoses ? FMath::SmoothStep(0.f, 1.f, FMath::Clamp((Now - SignShownAt) / 0.35f, 0.f, 1.f)) : 1.f;
 		const float W = BoardInnerW * FMath::Lerp(0.2f, 1.f, Open);
-		const float Hh = GInnerH * FMath::Lerp(0.2f, 1.f, Open);
+		const float Hh = InH * FMath::Lerp(0.2f, 1.f, Open);
 		auto Place = [&](UStaticMeshComponent* C, float X, float Thick, float Wd, float Ht)
 		{
 			if (!C) return;
-			const FTransform Local(FRotator::ZeroRotator, FVector(X, GBoardCenter.Y, GBoardCenter.Z), FVector(Thick, Wd, Ht) / 100.f);
+			const FTransform Local(FRotator::ZeroRotator, FVector(Back + X, GBoardCenter.Y, InCZ), FVector(Thick, Wd, Ht) / 100.f);
 			C->SetRelativeTransform(Local * UserTextRel);
 			if (C->IsVisible() != bSignShown) C->SetVisibility(bSignShown);
 		};
-		Place(BoardFrame.Get(), -0.52f, 0.4f, W + 2 * GBorder, Hh + 2 * GBorder);
-		Place(BoardInner.Get(), -0.31f, 0.02f, W, Hh);
-		Place(BoardOutline.Get(), -0.58f, 0.4f, W + 2 * GBorder + 0.3f, Hh + 2 * GBorder + 0.3f);
+		Place(BoardFrame.Get(), -1.15f, 0.4f, W + 2 * GBorder, Hh + 2 * GBorder);
+		Place(BoardInner.Get(), -0.9f, 0.02f, W, Hh);
+		Place(BoardOutline.Get(), -1.25f, 0.4f, W + 2 * GBorder + 0.3f, Hh + 2 * GBorder + 0.3f);
+		// dark panel while the neon text is up, Artdeck's light grey otherwise
+		if (UStaticMeshComponent* In = BoardInner.Get())
+		{
+			UMaterialInterface* WantMat = (bFx && BoardMatDark) ? BoardMatDark : BoardMatIn;
+			if (WantMat && In->GetMaterial(0) != WantMat) In->SetMaterial(0, WantMat);
+		}
 	}
 	// case texts: shrink only
 	for (int32 i = 2; i < Texts.Num(); ++i)
@@ -579,7 +753,8 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 FVector ULeopardToolsSubsystem::AlertAnchor() const
 {
 	if (SignMesh.IsValid() && SignMesh->IsVisible() && BoardFrame.IsValid()) return BoardFrame->GetComponentLocation();
-	if (Texts.Num() > 2 && Texts[2].Comp.IsValid() && Current.Kind >= 3 && Current.Kind <= 4) return Texts[2].Comp->GetComponentLocation();
+	// sax alerts show their text on the case lid
+	if (Texts.Num() > 2 && Texts[2].Comp.IsValid() && Texts[2].Comp->IsVisible()) return Texts[2].Comp->GetComponentLocation();
 	if (Texts.Num() > 0 && Texts[0].Comp.IsValid() && SignMesh.IsValid() && SignMesh->IsVisible()) return Texts[0].Comp->GetComponentLocation();
 	return SignActor.IsValid() ? SignActor->GetActorLocation() + FVector(0, 0, 45) : FVector(0, 0, 45);
 }
@@ -602,19 +777,32 @@ void ULeopardToolsSubsystem::SpawnConfetti(const FVector& At, int32 N, const FLi
 	UWorld* World = GetWorld();
 	const float Now = World->GetTimeSeconds();
 	const FLinearColor Palette[] = { Main, Main, FLinearColor::White, FLinearColor(1.f, 0.8f, 0.1f), FLinearColor(Main.B, Main.R, Main.G) };
-	for (int32 i = 0; i < N && Particles.Num() < 400; ++i)
+	// a third bursts out of the sign's sides, the rest rains down through the whole picture.
+	// Camera sees about x -80..84 and z -19..73 at the leopard; 1 unit ~ 12 px at 1080p.
+	for (int32 i = 0; i < N && Particles.Num() < 500; ++i)
 	{
 		FLeoParticle P;
-		P.P = At + FVector(FMath::FRandRange(-14.f, 14.f), FMath::FRandRange(2.f, 8.f), FMath::FRandRange(8.f, 14.f));
-		P.V = FVector(FMath::FRandRange(-45.f, 45.f), FMath::FRandRange(0.f, 25.f), FMath::FRandRange(25.f, 70.f));
+		const bool bBurst = (i % 3) == 0;
+		if (bBurst)
+		{
+			const float Side = (i % 2) ? 1.f : -1.f;
+			P.P = At + FVector(Side * FMath::FRandRange(12.f, 18.f), FMath::FRandRange(8.f, 20.f), FMath::FRandRange(-4.f, 8.f));
+			P.V = FVector(Side * FMath::FRandRange(25.f, 70.f), FMath::FRandRange(0.f, 20.f), FMath::FRandRange(20.f, 55.f));
+		}
+		else
+		{
+			P.P = FVector(FMath::FRandRange(-75.f, 80.f), FMath::FRandRange(5.f, 45.f), FMath::FRandRange(76.f, 115.f));
+			P.V = FVector(FMath::FRandRange(-6.f, 6.f), 0.f, FMath::FRandRange(-22.f, -12.f));
+		}
 		P.R = FRotator(FMath::FRandRange(0.f, 360.f), FMath::FRandRange(0.f, 360.f), FMath::FRandRange(0.f, 360.f));
-		P.RV = FRotator(FMath::FRandRange(-400.f, 400.f), FMath::FRandRange(-400.f, 400.f), FMath::FRandRange(-400.f, 400.f));
-		P.Size = FVector(0.05f, FMath::FRandRange(0.7f, 1.1f), FMath::FRandRange(0.4f, 0.6f));
+		P.RV = FRotator(FMath::FRandRange(-300.f, 300.f), FMath::FRandRange(-300.f, 300.f), FMath::FRandRange(-300.f, 300.f));
+		P.Size = FVector(0.1f, FMath::FRandRange(2.4f, 3.4f), FMath::FRandRange(1.4f, 2.0f));
 		P.C = Palette[FMath::RandRange(0, 4)];
 		P.Born = Now;
-		P.Life = FMath::FRandRange(3.f, 4.5f);
+		P.Life = bBurst ? FMath::FRandRange(3.f, 4.f) : FMath::FRandRange(6.f, 8.f);
 		P.Phase = FMath::FRandRange(0.f, 6.28f);
-		P.Glow = 1.2f;
+		P.Glow = 1.1f;
+		P.bSparkle = false;
 		Particles.Add(P);
 	}
 }
@@ -671,15 +859,16 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 		const bool bEdge = FMath::RandBool();
 		P.P = Anchor + FVector(bEdge ? (FMath::RandBool() ? HalfW : -HalfW) + FMath::FRandRange(-2.f, 2.f) : FMath::FRandRange(-HalfW, HalfW),
 			FMath::FRandRange(3.f, 6.f), bEdge ? FMath::FRandRange(-11.f, 11.f) : (FMath::RandBool() ? 12.f : -12.f) + FMath::FRandRange(-2.f, 2.f));
+		P.P.Y += 6.f;   // in front of the board
 		P.V = FVector(0, 0, FMath::FRandRange(1.f, 4.f));
 		P.R = FRotator(0.f, 0.f, 45.f);
 		P.RV = FRotator(0.f, 0.f, FMath::FRandRange(-90.f, 90.f));
-		const float Sz = FMath::FRandRange(0.5f, 1.1f);
-		P.Size = FVector(0.05f, Sz, Sz);
-		P.C = FMath::Lerp(Col, FLinearColor::White, FMath::FRandRange(0.3f, 0.7f));
+		const float Sz = FMath::FRandRange(1.6f, 2.8f);
+		P.Size = FVector(0.1f, Sz, Sz);
+		P.C = FMath::Lerp(Col, FLinearColor::White, FMath::FRandRange(0.1f, 0.4f));
 		P.Born = Now;
-		P.Life = FMath::FRandRange(0.5f, 0.9f);
-		P.Glow = 3.f;
+		P.Life = FMath::FRandRange(0.6f, 1.0f);
+		P.Glow = 4.f;
 		P.bSparkle = true;
 		Particles.Add(P);
 	}
@@ -693,10 +882,10 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 		FLeoParticle& P = Particles[i];
 		const float Age = Now - P.Born;
 		if (Age > P.Life || P.P.Z < -30.f) { Particles.RemoveAtSwap(i); continue; }
-		P.V.Z -= (P.bSparkle ? 0.f : 55.f) * Dt;
-		P.V *= FMath::Max(0.f, 1.f - (P.bSparkle ? 0.f : 1.1f) * Dt);
+		P.V.Z -= (P.bSparkle ? 0.f : 25.f) * Dt;
+		P.V *= FMath::Max(0.f, 1.f - (P.bSparkle ? 0.f : 1.4f) * Dt);
 		P.P += P.V * Dt;
-		if (!P.bSparkle) P.P.X += FMath::Sin(Now * 5.f + P.Phase) * 8.f * Dt;
+		if (!P.bSparkle) P.P.X += FMath::Sin(Now * 3.f + P.Phase) * 14.f * Dt;
 		P.R += P.RV * Dt;
 	}
 	for (const FLeoParticle& P : Particles)
@@ -737,7 +926,7 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 	if (bActive)
 	{
 		const float T = Now - AlertStart;
-		Env = FMath::Clamp(T / 0.25f, 0.f, 1.f) * (0.75f + 0.25f * FMath::Sin(T * 6.f));
+		Env = FMath::Clamp(T / 0.25f, 0.f, 1.f) * (0.9f + 0.1f * FMath::Sin(T * 6.f));
 	}
 	else if (Now - AlertEnd < 0.6f)
 	{
@@ -746,9 +935,9 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 	Env *= FMath::Clamp(S.LightStrength, 0.f, 3.f);
 	if (MPC && (Env > 0.f || LastLight != 0.f))
 	{
-		const FLinearColor L = Col * (0.6f * Env);
+		const FLinearColor L = Col * (0.7f * Env);
 		UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("AlertLight"), FLinearColor(L.R, L.G, L.B, 0.f));
-		UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("AlertLightPos"), FLinearColor(Anchor.X, Anchor.Y + 30.f, Anchor.Z + 8.f, 0.f));
+		UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("AlertLightPos"), FLinearColor(Anchor.X, Anchor.Y + 22.f, Anchor.Z + 4.f, 42.f));
 		LastLight = Env;
 	}
 
@@ -760,10 +949,88 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 		PP.bOverride_BloomThreshold = true;
 		PP.BloomThreshold = bNeon ? 1.0f : -1.f;
 		PP.bOverride_BloomIntensity = true;
-		PP.BloomIntensity = FMath::Max(FMath::Clamp(S.Bloom, 0.f, 8.f), bNeon ? S.NeonGlow : 0.f);
+		PP.BloomIntensity = FMath::Max(FMath::Clamp(S.Bloom, 0.f, 8.f), bNeon ? 3.f * S.NeonGlow : 0.f);
 	}
 }
 
+// ================================================================ sax: flies case -> hands and back (no teleport)
+void ULeopardToolsSubsystem::SaxTick(float Now)
+{
+	UStaticMeshComponent* Case = CaseSax.Get();
+	USkeletalMeshComponent* Sax = SaxMesh.Get();
+	if (!Case || !Sax) return;
+	const bool bShown = Sax->IsVisible();
+	USceneComponent* Parent = Case->GetAttachParent();
+	const FTransform Home = Parent ? CaseSaxRel * Parent->GetComponentTransform() : CaseSaxRel;
+	// held upright: the case sax lies along X with the bell on the left; tip it so the bell points down
+	const FQuat HeldRot = FQuat(FRotator(80.f, 0.f, 0.f)) * Home.GetRotation();
+	auto HandsOf = [](USkeletalMeshComponent* M) { return 0.5f * (M->GetBoneLocation(TEXT("Wrist_L")) + M->GetBoneLocation(TEXT("Wrist_R"))); };
+	UMaterialInterface* Empty = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Empty.MI_Empty"));
+	auto SaxInHands = [&](bool bVisible)
+	{
+		for (int32 m = 0; m < SaxMats.Num(); ++m) Sax->SetMaterial(m, bVisible ? SaxMats[m] : Empty);
+		TArray<USceneComponent*> SK;
+		Sax->GetChildrenComponents(false, SK);
+		for (USceneComponent* K : SK)
+		{
+			if (USkeletalMeshComponent* O = Cast<USkeletalMeshComponent>(K)) { for (int32 m = 0; m < SaxOutlineMats.Num(); ++m) O->SetMaterial(m, bVisible ? SaxOutlineMats[m] : Empty); }
+		}
+	};
+	if (bShown) LastHands = HandsOf(Sax);
+
+	const bool bCan = Settings.bSmoothPoses && Now > 2.f && Empty && SaxMats.Num() > 0;
+	if (bCan && bShown && !bSaxWasShown)
+	{
+		SaxFlight = 1; SaxFlightStart = Now; SaxFrom = Home;
+		SaxInHands(false);
+		LogLine(TEXT("Sax: case -> hands"));
+	}
+	else if (bCan && !bShown && bSaxWasShown)
+	{
+		if (SaxFlight == 1) SaxInHands(true);
+		SaxFlight = 2; SaxFlightStart = Now;
+		SaxFrom = FTransform(HeldRot, LastHands, Home.GetScale3D());
+		LogLine(TEXT("Sax: hands -> case"));
+	}
+	bSaxWasShown = bShown;
+	if (SaxFlight == 0) return;
+
+	const float Dur = 0.5f;
+	const float A = FMath::Clamp((Now - SaxFlightStart) / Dur, 0.f, 1.f);
+	const float E = FMath::SmoothStep(0.f, 1.f, A);
+	const FVector ToLoc = SaxFlight == 1 ? (bShown ? HandsOf(Sax) : LastHands) : Home.GetLocation();
+	const FQuat ToRot = SaxFlight == 1 ? HeldRot : Home.GetRotation();
+	if (A < 1.f)
+	{
+		const FVector Loc = FMath::Lerp(SaxFrom.GetLocation(), ToLoc, E) + FVector(0.f, 6.f, 14.f * FMath::Sin(PI * A));
+		const FQuat Rot = FQuat::Slerp(SaxFrom.GetRotation(), ToRot, E);
+		Case->SetWorldTransform(FTransform(Rot, Loc, Home.GetScale3D()));
+		if (!Case->IsVisible()) Case->SetVisibility(true, true);
+		return;
+	}
+	// landed
+	Case->SetRelativeTransform(CaseSaxRel);
+	if (SaxFlight == 1)
+	{
+		Case->SetVisibility(false, true);
+		SaxInHands(true);
+		// little sparkle where it lands so the hand-off reads as a catch
+		for (int32 i = 0; i < 14 && Particles.Num() < 500; ++i)
+		{
+			FLeoParticle P;
+			P.P = ToLoc + FVector(FMath::FRandRange(-6.f, 6.f), FMath::FRandRange(6.f, 12.f), FMath::FRandRange(-8.f, 8.f));
+			P.V = FVector(FMath::FRandRange(-20.f, 20.f), 0.f, FMath::FRandRange(-5.f, 20.f));
+			P.R = FRotator(0.f, 0.f, 45.f);
+			P.RV = FRotator(0.f, 0.f, FMath::FRandRange(-90.f, 90.f));
+			const float Sz = FMath::FRandRange(1.2f, 2.2f);
+			P.Size = FVector(0.1f, Sz, Sz);
+			P.C = FLinearColor(1.f, 0.85f, 0.4f);
+			P.Born = Now; P.Life = FMath::FRandRange(0.4f, 0.7f); P.Glow = 4.f; P.bSparkle = true;
+			Particles.Add(P);
+		}
+	}
+	SaxFlight = 0;
+}
 // ================================================================ poses (changes 1 + 2)
 void ULeopardToolsSubsystem::SetupPoses()
 {
@@ -793,6 +1060,11 @@ void ULeopardToolsSubsystem::SetupPoses()
 			else if (C->GetAttachParent() == Pose->Rigs[r].Main.Get()) { Rig = r; }
 		}
 		if (Rig == INDEX_NONE) continue;
+		// fresh animation every frame: update-rate optimisation reuses/interpolates the last pose (which holds our
+		// changes) and the head turns built up until the eyes went behind the face
+		C->bEnableUpdateRateOptimizations = false;
+		C->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		LogLine(FString::Printf(TEXT("Pose hook %s: leader=%d uro=%d"), *C->GetName(), C->LeaderPoseComponent.IsValid() ? 1 : 0, C->bEnableUpdateRateOptimizations ? 1 : 0));
 		FLeoCompData D;
 		D.Comp = C;
 		D.Rig = Rig;
@@ -851,24 +1123,25 @@ void ULeopardToolsSubsystem::PoseTick(float Now, float Dt)
 	P.Weight = FMath::FInterpTo(P.Weight, bIdle ? 1.f : 0.f, Dt, 3.f);
 	if (Now >= P.BehaviorEnd)
 	{
-		const bool bRest = P.LastBehavior >= 0 && P.Rand.FRand() < 0.45f;
+		const bool bRest = GForceB == -1 || (GForceB == -2 && P.LastBehavior >= 0 && P.Rand.FRand() < 0.45f);
 		P.TYaw = P.TTilt = P.TNod = P.TChest = P.TBrow = P.TEyeX = 0.f;
 		P.bNodding = false;
 		int32 B = -1;
 		if (!bRest)
 		{
 			do { B = P.Rand.RandRange(0, 8); } while (B == P.LastBehavior);
+			if (GForceB >= 0) B = GForceB;
 			switch (B)
 			{
-			case 0: P.TYaw = 22.f; P.TEyeX = -1.f; break;                         // look to his right (screen left)
-			case 1: P.TYaw = -22.f; P.TEyeX = 1.f; break;                         // look to screen right
-			case 2: P.TYaw = -30.f; P.TNod = -4.f; P.TBrow = 1.f; P.TEyeX = 1.f; break;   // check on the Ghost
+			case 0: P.TYaw = 12.f; break;                         // look to his right (screen left)
+			case 1: P.TYaw = -12.f; break;                         // look to screen right
+			case 2: P.TYaw = -16.f; P.TNod = -4.f; P.TBrow = 1.f; break;   // check on the Ghost
 			case 3: P.TTilt = (P.Rand.FRand() < 0.5f) ? 11.f : -11.f; P.TBrow = 0.5f; break;      // curious head tilt
 			case 4: P.bNodding = true; break;                                     // nod along
 			case 5: P.TNod = -9.f; P.TBrow = 1.f; break;                          // look up
 			case 6: P.TChest = -5.f; P.TNod = -6.f; break;                        // stretch back
 			case 7: P.TBrow = 1.f; break;                                         // eyebrows at chat
-			case 8: P.TEyeX = (P.Rand.FRand() < 0.5f) ? 1.f : -1.f; break;              // shifty eyes
+			case 8: P.TYaw = (P.Rand.FRand() < 0.5f) ? 7.f : -7.f; P.TTilt = 5.f; break;   // small glance
 			}
 			P.LastBehavior = B;
 		}
@@ -894,10 +1167,10 @@ void ULeopardToolsSubsystem::PoseTick(float Now, float Dt)
 	P.Blink = Settings.bIdleVariety ? FMath::Max(BlinkCurve(Bt), P.bDoubleBlink ? BlinkCurve(Bt - 0.25f) : 0.f) : 0.f;
 }
 
-static void RotateSubtree(TArray<FTransform>& CS, const TArray<TArray<int32>>& Kids, int32 B, const FQuat& R)
+static void RotateSubtree(TArray<FTransform>& CS, const TArray<TArray<int32>>& Kids, int32 B, const FQuat& R, const FVector* PivotIn = nullptr)
 {
 	if (!CS.IsValidIndex(B)) return;
-	const FVector Pivot = CS[B].GetLocation();
+	const FVector Pivot = PivotIn ? *PivotIn : CS[B].GetLocation();
 	TArray<int32, TInlineAllocator<64>> Stack;
 	Stack.Add(B);
 	while (Stack.Num())
@@ -924,30 +1197,6 @@ static void OffsetSubtree(TArray<FTransform>& CS, const TArray<TArray<int32>>& K
 	}
 }
 
-// squash a bone (and its children) vertically about its pivot: blinks
-static void SquashSubtree(TArray<FTransform>& CS, const TArray<TArray<int32>>& Kids, int32 B, float S)
-{
-	if (!CS.IsValidIndex(B)) return;
-	const FVector Pivot = CS[B].GetLocation();
-	TArray<int32, TInlineAllocator<16>> Stack;
-	Stack.Add(B);
-	while (Stack.Num())
-	{
-		const int32 D = Stack.Pop(EAllowShrinking::No);
-		if (!CS.IsValidIndex(D)) continue;
-		FVector L = CS[D].GetLocation() - Pivot;
-		L.Z *= S;
-		CS[D].SetLocation(Pivot + L);
-		// local axis closest to vertical gets the squash
-		const FQuat Q = CS[D].GetRotation();
-		const float Ax = FMath::Abs(Q.GetAxisX().Z), Ay = FMath::Abs(Q.GetAxisY().Z), Az = FMath::Abs(Q.GetAxisZ().Z);
-		FVector Sc = CS[D].GetScale3D();
-		if (Ax >= Ay && Ax >= Az) Sc.X *= S; else if (Ay >= Az) Sc.Y *= S; else Sc.Z *= S;
-		CS[D].SetScale3D(Sc);
-		if (Kids.IsValidIndex(D)) Stack.Append(Kids[D]);
-	}
-}
-
 void ULeopardToolsSubsystem::OnBonesFinalized(TWeakObjectPtr<USkeletalMeshComponent> CompPtr)
 {
 	USkeletalMeshComponent* Comp = CompPtr.Get();
@@ -966,32 +1215,49 @@ void ULeopardToolsSubsystem::OnBonesFinalized(TWeakObjectPtr<USkeletalMeshCompon
 		D->Names.SetNum(CS.Num());
 		D->Kids.Reset();
 		D->Kids.SetNum(CS.Num());
+		D->Par.Init(INDEX_NONE, CS.Num());
 		D->Index.Reset();
 		for (int32 i = 0; i < CS.Num(); ++i) { D->Names[i] = Comp->GetBoneName(i); D->Index.Add(D->Names[i], i); }
 		for (int32 i = 0; i < CS.Num(); ++i)
 		{
 			const FName Parent = Comp->GetParentBone(D->Names[i]);
-			if (const int32* Pi = D->Index.Find(Parent)) { if (*Pi != i) D->Kids[*Pi].Add(i); }
+			if (const int32* Pi = D->Index.Find(Parent)) { if (*Pi != i) { D->Kids[*Pi].Add(i); D->Par[i] = *Pi; } }
 		}
 	}
 	FLeoRig& R = P.Rigs[D->Rig];
 	const float Now = World->GetTimeSeconds();
 
+	// When the animation didn't re-evaluate this frame the buffer still holds what we wrote last time;
+	// start from the untouched pose again, or the head turns pile up (seen as huge turns + eyes vanishing).
+	if (D->LastOut.Num() == CS.Num() && D->LastIn.Num() == CS.Num())
+	{
+		bool bStale = true;
+		for (int32 k = 0; k < CS.Num(); ++k)
+		{
+			if (!CS[k].Equals(D->LastOut[k], 1e-5f)) { bStale = false; break; }
+		}
+		if (bStale && GDbgStale) CS = D->LastIn;
+	}
+	D->LastIn = CS;
+
 	// 1) blend from the previous pose
 	const float Ta = (Now - R.TransStart) / GTransDur;
 	if (Settings.bSmoothPoses && Ta >= 0.f && Ta < 1.f && R.From.Num() > 0)
 	{
+		// blend each bone relative to its parent (component-space blending pulled the eyeballs through the head)
 		const float W = FMath::SmoothStep(0.f, 1.f, Ta);
+		const TArray<FTransform> Orig = CS;
 		for (int32 i = 0; i < CS.Num(); ++i)
 		{
+			const int32 Pa = D->Par.IsValidIndex(i) ? D->Par[i] : INDEX_NONE;
+			FTransform L = (Pa != INDEX_NONE && Pa < i) ? Orig[i].GetRelativeTransform(Orig[Pa]) : Orig[i];
 			if (const FTransform* F = R.From.Find(D->Names[i]))
 			{
-				FTransform Out;
-				Out.SetLocation(FMath::Lerp(F->GetLocation(), CS[i].GetLocation(), W));
-				Out.SetRotation(FQuat::Slerp(F->GetRotation(), CS[i].GetRotation(), W).GetNormalized());
-				Out.SetScale3D(FMath::Lerp(F->GetScale3D(), CS[i].GetScale3D(), W));
-				CS[i] = Out;
+				L.SetLocation(FMath::Lerp(F->GetLocation(), L.GetLocation(), W));
+				L.SetRotation(FQuat::Slerp(F->GetRotation(), L.GetRotation(), W).GetNormalized());
+				L.SetScale3D(FMath::Lerp(F->GetScale3D(), L.GetScale3D(), W));
 			}
+			CS[i] = (Pa != INDEX_NONE && Pa < i) ? L * CS[Pa] : L;
 		}
 	}
 
@@ -1002,32 +1268,56 @@ void ULeopardToolsSubsystem::OnBonesFinalized(TWeakObjectPtr<USkeletalMeshCompon
 	{
 		auto Q = [](float TiltDeg, float YawDeg, float NodDeg) { return FQuat(FRotator(TiltDeg, YawDeg, NodDeg)); };
 		if (FMath::Abs(P.Chest) > 0.01f) RotateSubtree(CS, D->Kids, Bone(TEXT("Chest_M")), Q(0.f, 0.f, P.Chest * Wt));
-		RotateSubtree(CS, D->Kids, Bone(TEXT("Neck_M")), Q(P.Tilt * 0.4f * Wt, P.Yaw * 0.4f * Wt, P.Nod * 0.4f * Wt));
-		RotateSubtree(CS, D->Kids, Bone(TEXT("Head_M")), Q(P.Tilt * 0.6f * Wt, P.Yaw * 0.6f * Wt, P.Nod * 0.6f * Wt));
-		if (P.Brow > 0.01f)
+		// the mesh also has a second face chain (Mascot1 > head > Eyes_white / glassess / eyebrows) that
+		// Artdeck's animation moves too; turn it with the same pivot or the face turns away from its eyes
+		const int32 NeckB = Bone(TEXT("Neck_M")), HeadB = Bone(TEXT("Head_M")), Face2 = Bone(TEXT("head"));
+		if (GDbgPivot != 0 && GDbgRot)
+		{
+			// one rigid turn for the whole head + face + eyes (splitting it between neck and head let the
+			// eyes out-turn the face and sink into it)
+			const int32 PB = GDbgPivot == 2 ? Bone(TEXT("Chest_M")) : NeckB;
+			if (CS.IsValidIndex(PB))
+			{
+				const FVector Pv = CS[PB].GetLocation();
+				const float Amt = GDbgPivot == 2 ? 0.8f : 1.f;
+				RotateSubtree(CS, D->Kids, PB, Q(P.Tilt * Amt * Wt, P.Yaw * Amt * Wt, P.Nod * Amt * Wt), &Pv);
+			}
+		}
+		if (GDbgPivot == 0 && GDbgRot && CS.IsValidIndex(NeckB))
+		{
+			const FVector Pv = CS[NeckB].GetLocation();
+			const FQuat Rq = Q(P.Tilt * 0.4f * Wt, P.Yaw * 0.4f * Wt, P.Nod * 0.4f * Wt);
+			RotateSubtree(CS, D->Kids, NeckB, Rq, &Pv);
+			if (GDbgFace2 && CS.IsValidIndex(Face2)) RotateSubtree(CS, D->Kids, Face2, Rq, &Pv);
+		}
+		if (GDbgPivot == 0 && GDbgRot && CS.IsValidIndex(HeadB))
+		{
+			const FVector Pv = CS[HeadB].GetLocation();
+			const FQuat Rq = Q(P.Tilt * 0.6f * Wt, P.Yaw * 0.6f * Wt, P.Nod * 0.6f * Wt);
+			RotateSubtree(CS, D->Kids, HeadB, Rq, &Pv);
+			if (GDbgFace2 && CS.IsValidIndex(Face2)) RotateSubtree(CS, D->Kids, Face2, Rq, &Pv);
+		}
+		if (GDbgBrow && P.Brow > 0.01f)
 		{
 			const FVector Up = FVector(0, 0, 0.45f * P.Brow * Wt);
-			for (const TCHAR* N : { TEXT("Eyebrow_L_1"), TEXT("Eyebrow_L_2"), TEXT("Eyebrow_L_3"), TEXT("Eyebrow_R_1"), TEXT("Eyebrow_R_2"), TEXT("Eyebrow_R_3") })
+			for (const TCHAR* N : { TEXT("Eyebrow_L_1"), TEXT("Eyebrow_R_1"), TEXT("eyebrows") })
 				OffsetSubtree(CS, D->Kids, Bone(N), Up);
 		}
-		if (FMath::Abs(P.EyeX) > 0.01f)
-		{
-			const FVector Side = FVector(0.35f * P.EyeX * Wt, 0, 0);
-			for (const TCHAR* N : { TEXT("Eye_L_black_jnt"), TEXT("Eye_L_dots_jnt"), TEXT("Eye_R_black_jnt"), TEXT("Eye_R_dots_jnt") })
-				OffsetSubtree(CS, D->Kids, Bone(N), Side);
-		}
+		// no eye moves or blinks of our own: Artdeck's animation already blinks, and squashing/shifting the eye
+		// bones hid the eyes behind the glasses (his report Nov 29, confirmed in test frames)
 	}
-	if (P.Blink > 0.01f)
-	{
-		const float S = 1.f - 0.9f * P.Blink;
-		for (const TCHAR* N : { TEXT("Eye_L_white_jnt"), TEXT("Eye_L_black_jnt"), TEXT("Eye_L_dots_jnt"), TEXT("Eye_R_white_jnt"), TEXT("Eye_R_black_jnt"), TEXT("Eye_R_dots_jnt") })
-			SquashSubtree(CS, D->Kids, Bone(N), S);
-	}
+
+	D->LastOut = CS;
 
 	// 3) remember the final pose of the visible main mesh (source for the next blend)
 	if (D->bMain && Comp->IsVisible())
 	{
 		R.SnapNames = D->Names;
-		R.Snap = CS;
+		R.Snap.SetNum(CS.Num());
+		for (int32 i = 0; i < CS.Num(); ++i)
+		{
+			const int32 Pa = D->Par.IsValidIndex(i) ? D->Par[i] : INDEX_NONE;
+			R.Snap[i] = (Pa != INDEX_NONE && Pa < i) ? CS[i].GetRelativeTransform(CS[Pa]) : CS[i];   // parent-relative
+		}
 	}
 }
