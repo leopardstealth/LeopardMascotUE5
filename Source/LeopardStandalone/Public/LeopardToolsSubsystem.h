@@ -20,6 +20,11 @@ struct FLeopardAlertSettings
 	float Bloom = 0.f;           // his pick (Artdeck's camera had 0.675)
 	int32 MaxFps = 60;
 
+	// Destiny Ghost: floats beside the case (was on the lid, hiding the gift text) and hops on alerts
+	float GhostX = 60.f;         // world units; camera sees about -80..84 across, -19..73 up
+	float GhostZ = 24.f;
+	bool bGhostFloat = true;
+
 	// test alert inputs (also remembered)
 	FString TestName = TEXT("TestViewer");
 	int32 Tier = 1;              // 0 = Prime, 1..3
@@ -56,6 +61,7 @@ public:
 	void CallCommandEvent(const TCHAR* EventName);
 	void CallNoArgEvent(const TCHAR* EventName);
 	void StartCalibration();
+	void GhostHop();
 	FString LastAction;
 
 protected:
@@ -91,4 +97,18 @@ private:
 	uint8 OrigMethod = 0;
 	float OrigBias = 0.f;
 	uint32 OrigPhys = 0;
+
+	// Ghost
+	void GhostTick();
+	uint32 AlertSignature(FString& OutTexts) const;
+	FTimerHandle GhostTimer;
+	TWeakObjectPtr<AActor> Ghost;
+	TWeakObjectPtr<AActor> SignActor;
+	FRotator GhostBaseRot = FRotator::ZeroRotator;
+	float GhostBaseY = 5.f;
+	float GhostTime = 0.f;
+	float HopStart = -100.f;
+	bool bHaveBaseline = false;
+	uint32 BaseSig = 0, LastSig = 0;
+	FString LastTexts;
 };
