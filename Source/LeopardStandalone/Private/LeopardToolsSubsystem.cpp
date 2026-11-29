@@ -101,6 +101,7 @@ void ULeopardToolsSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 void ULeopardToolsSubsystem::Deinitialize()
 {
 	UnhookTwitch();
+	ShutdownClock();
 	CloseMenu();
 	if (KeyProcessor.IsValid() && FSlateApplication::IsInitialized())
 	{
@@ -404,6 +405,9 @@ void ULeopardToolsSubsystem::SendGift(bool bBomb)
 	Sub.SubscriptionType = TierToType(FMath::Max(1, Settings.Tier));
 	Sub.SubGiftSize = bBomb ? FMath::Max(2, Settings.GiftCount) : -1;  // TwiWorks: -1 = a single gifted sub
 	Sub.GiftRecipientUsername = bBomb ? FString() : TEXT("LuckyViewer");
+	// Artdeck skips the next single gift from someone who just gift-bombed (Twitch sends those one by one after the
+	// bomb). A test gift from the menu should always show, so TrackAlerts lifts that skip for it.
+	if (!bBomb) NoteMenuGift();
 	const bool bOk = CallLevelEvent(GetWorld(), TEXT("OnSub"), [&](FProperty* P, void* V) { FillStruct(P, V, Sub); });
 	LastAction = bOk ? (bBomb ? FString::Printf(TEXT("Sent gift bomb x%d from %s"), Sub.SubGiftSize, *Settings.TestName)
 	                          : FString::Printf(TEXT("Sent 1 gifted sub from %s"), *Settings.TestName))

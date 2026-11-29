@@ -75,8 +75,10 @@ static const float GTransDur = 0.45f;
 static int32 GForceB = -2;   // -2 random, -1 rest, 0..8 hold that idle move
 static bool GDbgRot = true, GDbgBrow = true, GDbgFace2 = false, GDbgStale = true;
 static int32 GDbgPivot = 1;   // 0 neck 40% + head 60%, 1 whole turn at the neck, 2 whole turn at the chest
+void LeoSetDebug2(const FString& Key, float V);
 void LeoSetDebug(const FString& Key, float V)
 {
+	LeoSetDebug2(Key, V);
 	if (Key == TEXT("behave")) GForceB = (int32)V;
 	else if (Key == TEXT("rot")) GDbgRot = V != 0.f;
 	else if (Key == TEXT("brow")) GDbgBrow = V != 0.f;
@@ -242,6 +244,7 @@ void ULeopardToolsSubsystem::TrackAlerts(float Now)
 			const FString N = NormName(It->GetName());
 			if (!RunningProp && N.StartsWith(TEXT("iseventrunning"))) RunningProp = CastField<FBoolProperty>(*It);
 			if (!QueueProp && N.StartsWith(TEXT("eventqueue"))) QueueProp = CastField<FArrayProperty>(*It);
+			if (!RecentBombProp && N.StartsWith(TEXT("recentgiftbomb"))) RecentBombProp = CastField<FBoolProperty>(*It);
 		}
 		bUseSignatureFallback = (RunningProp == nullptr);
 		FString Fields;
@@ -292,11 +295,23 @@ void ULeopardToolsSubsystem::TrackAlerts(float Now)
 				for (int32 k = 0; k < N && bMatch; ++k) bMatch = LastQueueKeys[Drop + k] == Keys[k];
 				if (bMatch) { Kept = N; break; }
 			}
+			QueueDropped = LastQueueKeys.Num() - Kept;   // items Artdeck took off the front = alerts it finished
 			LastQueueKeys = Keys;
-			for (int32 i = Kept; i < H.Num(); ++i)
+			// a test gift from the menu right after a test bomb: lift Artdeck's "skip the bomb's follow-up gifts"
+			if (MenuGiftsPending > 0 && RecentBombProp && H.Num() > 0 && RecentBombProp->GetPropertyValue_InContainer(LSA))
 			{
-				const uint8* Item = H.GetRawPtr(i);
-				const FString Id = Keys[i];
+				const uint8* Front = H.GetRawPtr(0);
+				const FString R0 = PropString(PRecip, Front);
+				if (!R0.IsEmpty() && !R0.Equals(PropString(PUser, Front), ESearchCase::IgnoreCase) && PropInt(PGift, Front) <= 1)
+				{
+					RecentBombProp->SetPropertyValue_InContainer(LSA, false);
+					--MenuGiftsPending;
+					LogLine(TEXT("Menu gift after a test bomb: Artdeck's follow-up skip lifted so it shows"));
+				}
+			}
+			if (H.Num() == 0) MenuGiftsPending = 0;
+			auto Parse = [&](const uint8* Item, const FString& Id, bool bLog) -> FLeoAlert
+			{
 				FLeoAlert A;
 				A.Name = PropString(PUser, Item);
 				const FString Type = PropString(PType, Item);
@@ -321,17 +336,35 @@ void ULeopardToolsSubsystem::TrackAlerts(float Now)
 				else A.Tier = 1;
 				if (TL.Contains(TEXT("02")) || TL.Contains(TEXT("tier2"))) A.Tier = FMath::Max(A.Tier, 2);
 				if (TL.Contains(TEXT("03")) || TL.Contains(TEXT("tier3"))) A.Tier = 3;
-				Pending.Add(A);
+				if (bLog)
+					LogLine(FString::Printf(TEXT("Queued: id=%s type=%s user=%s tier=%s months=%lld bits=%d gifts=%d resub=%d bomb=%d recip=%s -> kind %d tier %d"),
+						*Id, *Type, *A.Name, *TierS, Months, A.Bits, A.Count, bResub, bBomb, *Recip, A.Kind, A.Tier));
+				return A;
+			};
+			for (int32 i = Kept; i < H.Num(); ++i)
+			{
+				Pending.Add(Parse(H.GetRawPtr(i), Keys[i], true));
 				if (Pending.Num() > 30) Pending.RemoveAt(0);
-				LogLine(FString::Printf(TEXT("Queued: id=%s type=%s user=%s tier=%s months=%lld bits=%d gifts=%d resub=%d bomb=%d recip=%s -> kind %d tier %d"),
-					*Id, *Type, *A.Name, *TierS, Months, A.Bits, A.Count, bResub, bBomb, *Recip, A.Kind, A.Tier));
 			}
+			// the item Artdeck is playing (or plays next) is always the front of its queue: read the alert from there
+			// (our own copy drifts when Artdeck drops a bomb's follow-up gifts in one go)
+			bHaveFront = H.Num() > 0;
+			if (bHaveFront) QueueFront = Parse(H.GetRawPtr(0), Keys[0], false);
 		}
 	}
 
 	if (!bUseSignatureFallback && LSA && RunningProp)
 	{
 		const bool bRunning = RunningProp->GetPropertyValue_InContainer(LSA);
+		// Artdeck finished one and started the next inside the same frame (its 0.2 s queue timer fired right after
+		// our skip-ahead ended the last one): we never see "not running", so close the old alert here, or the
+		// skip-ahead carries on and eats the new alert (lost the 3rd queued alert, Nov 29)
+		if (bRunning && bAlertRunning && QueueDropped > 0)
+		{
+			LogLine(TEXT("Next alert started in the same frame the last one ended"));
+			OnAlertEnd(Now);
+		}
+		QueueDropped = 0;
 		if (bRunning && !bAlertRunning) OnAlertStart(Now);
 		else if (!bRunning && bAlertRunning) OnAlertEnd(Now);
 		return;
@@ -358,9 +391,12 @@ void ULeopardToolsSubsystem::OnAlertStart(float Now)
 	AlertStart = Now;
 	Current = FLeoAlert();
 	if (Pending.Num() > 0) { Current = Pending[0]; Pending.RemoveAt(0); }
+	if (bHaveFront) Current = QueueFront;
 	bNextFromQueue = false;
 	bAlertShown = false;   // confetti, hop, light and neon wait until the sign or sax actually appears (SoundTick)
 	bHeardSound = false; QuietSince = -1.f; SoundStart = -1.f; HeardTotal = 0.f;
+	bFastForward = false;
+	SetAlertClock(1.f);    // a new alert always starts on Artdeck's normal clock
 	LogLine(FString::Printf(TEXT("Alert start: kind %d tier %d bits %d count %d name %s (pending left %d)"), Current.Kind, Current.Tier, Current.Bits, Current.Count, *Current.Name, Pending.Num()));
 }
 
@@ -400,19 +436,20 @@ void ULeopardToolsSubsystem::SoundTick(float Now)
 	// the alert really showed: now the effects start (Artdeck starts and silently drops the single gifts that follow a bomb)
 	// queued alerts play back to back while Artdeck's running flag stays on: back to sitting = that one is done
 	const bool bPoseUp = (SignMesh.IsValid() && SignMesh->IsVisible()) || (SaxMesh.IsValid() && SaxMesh->IsVisible());
-	if (bAlertRunning && bAlertShown && !bPoseUp && !bFastForward)
+	if (bAlertRunning && bAlertShown && !bPoseUp)
 	{
 		bAlertShown = false;
+		bFastForward = false;
 		bNextFromQueue = true;
 		bHeardSound = false; QuietSince = -1.f; SoundStart = -1.f; HeardTotal = 0.f;
 		AlertEnd = Now;
 	}
 	if (bAlertRunning && !bAlertShown && bPoseUp)
 	{
-		if (bNextFromQueue && Pending.Num() > 0)
+		if (bNextFromQueue && (Pending.Num() > 0 || bHaveFront))
 		{
-			Current = Pending[0];
-			Pending.RemoveAt(0);
+			if (Pending.Num() > 0) { Current = Pending[0]; Pending.RemoveAt(0); }
+			if (bHaveFront) Current = QueueFront;
 			LogLine(FString::Printf(TEXT("Next queued alert: kind %d tier %d name %s"), Current.Kind, Current.Tier, *Current.Name));
 		}
 		bNextFromQueue = false;
@@ -423,42 +460,97 @@ void ULeopardToolsSubsystem::SoundTick(float Now)
 	}
 
 	const double Real = FPlatformTime::Seconds();
-	if (bFastForward)
-	{
-		// run Artdeck's remaining wait quickly until he's back to sitting (or the alert is over)
-		const bool bBack = BaseMesh.IsValid() && BaseMesh->IsVisible();
-		if (!bAlertRunning || bBack || Real - FastStartReal > 3.0)
-		{
-			UGameplayStatics::SetGlobalTimeDilation(World, 1.f);
-			bFastForward = false;
-			LogLine(FString::Printf(TEXT("Alert wrap-up done in %.2f s real time"), Real - FastStartReal));
-		}
-		return;
-	}
 	const float Dt = FMath::Clamp(Now - LastSoundNow, 0.f, 0.1f);
 	LastSoundNow = Now;
-	if (!bAlertRunning || !bAlertShown) { HeardTotal = 0.f; return; }
-	if (!Settings.bEndWithSound) return;
-	// subs play ~0.4 s of sound, ~1.8 s of quiet, then the clip: only end after real sound and a longer quiet
-	const float Level = (Real - LastEnvReal > 0.25 || Real - LevelChangedReal > 0.3) ? 0.f : SoundLevel;
-	if (Level > 0.004f)
+	// Artdeck's clock (sign + level Blueprints): 1 = his timing, ~0 = hold, 60 = skip ahead
+	float Rate = 1.f;
+	if (!bAlertRunning)
 	{
-		if (!bHeardSound) SoundStart = Now;
-		bHeardSound = true;
-		HeardTotal += Dt;
-		QuietSince = -1.f;
+		bFastForward = false;
+		HeardTotal = 0.f;
 	}
-	else if (bHeardSound)
+	else if (!bAlertShown)
 	{
-		if (QuietSince < 0.f) QuietSince = Now;
-		else if (Now - QuietSince > 0.6f && HeardTotal >= 1.5f && Now - AlertStart >= 3.f && !(BaseMesh.IsValid() && BaseMesh->IsVisible()))
+		// between queued alerts (back to sitting, Artdeck still waiting out its 16 s) or a swallowed gift: skip the wait
+		HeardTotal = 0.f;
+		if (bNextFromQueue || Now - AlertStart > 0.5f) Rate = 60.f;
+	}
+	else if (Settings.bEndWithSound)
+	{
+		// subs play ~0.4 s of sound, ~1.8 s of quiet, then the clip: only end after real sound and a longer quiet
+		const float Level = (Real - LastEnvReal > 0.25 || Real - LevelChangedReal > 0.3) ? 0.f : SoundLevel;
+		if (bFastForward) Rate = 60.f;
+		else if (Level > 0.004f)
 		{
-			LogLine(FString::Printf(TEXT("Sound ended (%.1f s long, alert up %.1f s): wrapping up the alert"), QuietSince - SoundStart, Now - AlertStart));
-			UGameplayStatics::SetGlobalTimeDilation(World, 15.f);
-			bFastForward = true;
-			FastStartReal = Real;
+			if (!bHeardSound) { SoundStart = Now; HoldStartReal = Real; }
+			bHeardSound = true;
+			HeardTotal += Dt;
+			QuietSince = -1.f;
+			// hold his pose while the sound plays (the sax music runs longer than Artdeck's 12 s); never stall forever
+			if (Real - HoldStartReal < 30.0) Rate = 0.01f;
+		}
+		else if (bHeardSound)
+		{
+			if (QuietSince < 0.f) QuietSince = Now;
+			else if (Now - QuietSince > 0.6f && HeardTotal >= 1.5f && Now - AlertStart >= 3.f)
+			{
+				LogLine(FString::Printf(TEXT("Sound ended (%.1f s long, alert up %.1f s): ending the alert"), QuietSince - SoundStart, Now - AlertStart));
+				bFastForward = true;
+				FastStartReal = Real;
+				Rate = 60.f;
+			}
 		}
 	}
+	SetAlertClock(Rate);
+}
+
+struct FLeoClockTick : public FTickFunction
+{
+	TWeakObjectPtr<ULeopardToolsSubsystem> Owner;
+	virtual void ExecuteTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent) override
+	{
+		if (ULeopardToolsSubsystem* O = Owner.Get()) O->ClockTick(DeltaTime);
+	}
+	virtual FString DiagnosticMessage() override { return TEXT("LeopardAlertClock"); }
+};
+
+void ULeopardToolsSubsystem::SetAlertClock(float Rate)
+{
+	UWorld* World = GetWorld();
+	if (!ClockTickFn && World && World->PersistentLevel)
+	{
+		ClockTickFn = new FLeoClockTick();
+		ClockTickFn->Owner = this;
+		ClockTickFn->bCanEverTick = true;
+		ClockTickFn->bStartWithTickEnabled = true;
+		ClockTickFn->TickGroup = TG_PrePhysics;
+		ClockTickFn->RegisterTickFunction(World->PersistentLevel);
+		// the level Blueprint ticks (it has an empty Tick event) and would run its Delays first: we go before it
+		if (ALevelScriptActor* LSA = World->GetLevelScriptActor()) LSA->PrimaryActorTick.AddPrerequisite(this, *ClockTickFn);
+		if (AActor* SA = SignActor.Get()) SA->PrimaryActorTick.AddPrerequisite(this, *ClockTickFn);
+		LogLine(TEXT("Alert clock ready"));
+	}
+	if (FMath::IsNearlyEqual(Rate, ClockRate, 1e-4f)) return;
+	ClockRate = Rate;
+	LogLine(FString::Printf(TEXT("Alert clock x%.2f"), Rate));
+}
+
+void ULeopardToolsSubsystem::ShutdownClock()
+{
+	if (!ClockTickFn) return;
+	ClockTickFn->UnRegisterTickFunction();
+	delete ClockTickFn;
+	ClockTickFn = nullptr;
+}
+
+void ULeopardToolsSubsystem::ClockTick(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	if (!World || ClockRate < 0.f || FMath::IsNearlyEqual(ClockRate, 1.f)) return;   // at 1x the engine runs them as usual
+	FLatentActionManager& LAM = World->GetLatentActionManager();
+	// first call this frame for each object wins; the engine's own call for it is then skipped this frame
+	if (AActor* SA = SignActor.Get()) LAM.ProcessLatentActions(SA, DeltaTime * ClockRate);
+	if (ALevelScriptActor* LSA = World->GetLevelScriptActor()) LAM.ProcessLatentActions(LSA, DeltaTime * ClockRate);
 }
 
 void ULeopardToolsSubsystem::OnAlertEnd(float Now)
@@ -595,10 +687,7 @@ void ULeopardToolsSubsystem::GhostTick(float Now)
 // Built in the USERNAME text's frame (x = towards camera, y = across, z = up), local units = world / 3.
 static const float GBorder = 0.4f;          // frame border, local
 static const float GDefInner = 7.9f;        // Artdeck's inner width
-static const float GInnerH = 6.33f;
-static const float GMaxInner = 10.5f;       // his hands only reach the corners up to about this; longer names shrink (Nov 29)
 static const float GMargin = 1.2f;
-static const FVector GBoardCenter(0.f, -0.043f, -1.012f);
 
 void ULeopardToolsSubsystem::SetupSignAndTexts()
 {
@@ -606,6 +695,28 @@ void ULeopardToolsSubsystem::SetupSignAndTexts()
 	if (!A) return;
 	static const TCHAR* Names[] = { TEXT("USERNAME"), TEXT("ACTION NAME"), TEXT("USERNAME_Case"), TEXT("Has Gifted"), TEXT("SUBS AMOUNT") };
 	UMaterialInterface* NeonMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/LeopardTools/M_TextNeon.M_TextNeon"));
+	UMaterialInterface* CardMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/LeopardTools/M_GlowCard.M_GlowCard"));
+	UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	// the sign's texts (and our board) hang off a pivot at the right-wrist socket, so the whole sign can fly
+	if (USkeletalMeshComponent* SMp = SignMesh.Get())
+	{
+		UTextRenderComponent* U0 = FindCompNamed<UTextRenderComponent>(A, TEXT("USERNAME"));
+		if (U0 && U0->GetAttachParent() == SMp)
+		{
+			SignSocket = U0->GetAttachSocketName();
+			USceneComponent* Pv = NewObject<USceneComponent>(A, TEXT("LeopardSignPivot"));
+			Pv->SetMobility(EComponentMobility::Movable);
+			Pv->SetupAttachment(SMp, SignSocket);
+			Pv->RegisterComponent();
+			A->AddInstanceComponent(Pv);
+			SignPivot = Pv;
+			for (const TCHAR* N : { TEXT("USERNAME"), TEXT("ACTION NAME") })
+			{
+				if (UTextRenderComponent* T = FindCompNamed<UTextRenderComponent>(A, N)) T->AttachToComponent(Pv, FAttachmentTransformRules::KeepRelativeTransform);
+			}
+		}
+		LogLine(FString::Printf(TEXT("Sign pivot: %d at socket %s"), SignPivot.IsValid(), *SignSocket.ToString()));
+	}
 	Texts.SetNum(5);
 	for (int32 i = 0; i < 5; ++i)
 	{
@@ -628,23 +739,44 @@ void ULeopardToolsSubsystem::SetupSignAndTexts()
 		// neon glow: a copy behind the text with the distance-field halo material (additive, fuzzy)
 		if (UMaterialInterface* HaloMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/LeopardTools/M_TextHalo.M_TextHalo")))
 		{
-			UTextRenderComponent* H = NewObject<UTextRenderComponent>(A, *(FString(TEXT("LeopardHalo_")) + FString(Names[i]).Replace(TEXT(" "), TEXT("_"))));
-			H->SetupAttachment(T->GetAttachParent(), T->GetAttachSocketName());
-			H->SetFont(T->Font);
-			H->SetHorizontalAlignment(T->HorizontalAlignment);
-			H->SetVerticalAlignment(T->VerticalAlignment);
-			H->SetXScale(T->XScale); H->SetYScale(T->YScale);
-			H->SetHorizSpacingAdjust(T->HorizSpacingAdjust); H->SetVertSpacingAdjust(T->VertSpacingAdjust);
-			H->SetWorldSize(T->WorldSize);
-			H->SetRelativeTransform(T->GetRelativeTransform());
-			H->SetCastShadow(false);
-			Info.HaloMID = UMaterialInstanceDynamic::Create(HaloMat, H);
+			// 1 copy right behind the letters + 12 around them (2 rings): the font's own glow data only reaches a few
+			// pixels (wider showed boxes), so the reach comes from the ring. Children of the text: they follow it.
+			Info.HaloMID = UMaterialInstanceDynamic::Create(HaloMat, T);
 			KeepAlive.Add(Info.HaloMID);
-			H->SetTextMaterial(Info.HaloMID);
-			H->SetVisibility(false);
-			H->RegisterComponent();
-			A->AddInstanceComponent(H);
-			Info.Halo = H;
+			for (int32 k = 0; k < 13; ++k)
+			{
+				UTextRenderComponent* H = NewObject<UTextRenderComponent>(A, *FString::Printf(TEXT("LeopardHalo_%s_%d"), *FString(Names[i]).Replace(TEXT(" "), TEXT("_")), k));
+				H->SetupAttachment(T);
+				H->SetFont(T->Font);
+				H->SetHorizontalAlignment(T->HorizontalAlignment);
+				H->SetVerticalAlignment(T->VerticalAlignment);
+				H->SetXScale(T->XScale); H->SetYScale(T->YScale);
+				H->SetHorizSpacingAdjust(T->HorizSpacingAdjust); H->SetVertSpacingAdjust(T->VertSpacingAdjust);
+				H->SetWorldSize(T->WorldSize);
+				H->SetCastShadow(false);
+				H->SetTextMaterial(Info.HaloMID);
+				H->SetVisibility(false);
+				H->RegisterComponent();
+				A->AddInstanceComponent(H);
+				if (k == 0) Info.Halo = H; else Info.HaloRing.Add(H);
+			}
+		}
+		// wide soft glow behind the line, child of the text so it follows its size, pop and position
+		if (CardMat && CubeMesh)
+		{
+			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(A, *(FString(TEXT("LeopardGlow_")) + FString(Names[i]).Replace(TEXT(" "), TEXT("_"))));
+			C->SetStaticMesh(CubeMesh);
+			Info.CardMID = UMaterialInstanceDynamic::Create(CardMat, C);
+			KeepAlive.Add(Info.CardMID);
+			C->SetMaterial(0, Info.CardMID);
+			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			C->SetCastShadow(false);
+			C->SetMobility(EComponentMobility::Movable);
+			C->SetupAttachment(T);
+			C->SetVisibility(false);
+			C->RegisterComponent();
+			A->AddInstanceComponent(C);
+			Info.Card = C;
 		}
 	}
 
@@ -704,7 +836,8 @@ void ULeopardToolsSubsystem::SetupSignAndTexts()
 		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		C->SetCastShadow(false);
 		C->SetMobility(EComponentMobility::Movable);
-		C->SetupAttachment(SM, Socket);
+		if (SignPivot.IsValid()) C->SetupAttachment(SignPivot.Get());
+		else C->SetupAttachment(SM, Socket);
 		C->RegisterComponent();
 		A->AddInstanceComponent(C);
 		return C;
@@ -724,6 +857,115 @@ void ULeopardToolsSubsystem::SetupSignAndTexts()
 		if (USkeletalMeshComponent* O = Cast<USkeletalMeshComponent>(K)) { O->SetMaterial(0, Empty); O->SetMaterial(1, Empty); }
 	}
 	bSignSetup = true;
+}
+
+// hand grip + glow tunables (test scripts can change them with "dbg <key> <value>")
+static float GGripT = 0.6f;      // grip point: wrist -> middle knuckle
+static float GGripZ = -0.35f;    // frame's bottom edge relative to the grip points (fingers wrap over it)
+static float GGripX = -0.55f;    // board face behind the fingers
+static float GGripPad = 1.4f;    // board reaches this far past each hand
+static float GCardGlow = 0.02f;   // wide soft glow behind each line
+static float GTextGlow = 0.85f;  // letter brightness (1 = washes toward white after exposure)
+static float GLidTextGlow = 0.95f; // lid letters a bit brighter (on the blue lid)
+static float GCardPad = 0.7f;    // how far the soft glow reaches past the letters, in line heights
+static float GHaloGlow = 0.065f;  // per copy (13 copies overlap)
+static float GHaloR = 0.12f;     // ring spacing, in font heights
+static float GHaloEdge = 0.34f;  // where the font's glow data starts (lower showed boxes)   // glow hugging the letters
+static float GSignMaxInner = 16.f;   // widest sign (local units); longer names shrink
+void LeoSetDebug2(const FString& Key, float V)
+{
+	if (Key == TEXT("gript")) GGripT = V;
+	else if (Key == TEXT("gripz")) GGripZ = V;
+	else if (Key == TEXT("gripx")) GGripX = V;
+	else if (Key == TEXT("grippad")) GGripPad = V;
+	else if (Key == TEXT("cardglow")) GCardGlow = V;
+	else if (Key == TEXT("haloglow")) GHaloGlow = V;
+	else if (Key == TEXT("signmax")) GSignMaxInner = V;
+	else if (Key == TEXT("textglow")) GTextGlow = V;
+	else if (Key == TEXT("halor")) GHaloR = V;
+	else if (Key == TEXT("lidtextglow")) GLidTextGlow = V;
+	else if (Key == TEXT("haloedge")) GHaloEdge = V;
+	else if (Key == TEXT("cardpad")) GCardPad = V;
+}
+
+// how far a text reaches above its origin, by vertical alignment (H = its height)
+static float TextAbove(const UTextRenderComponent* Tc, float H)
+{
+	switch (Tc->VerticalAlignment)
+	{
+	case EVRTA_TextTop: case EVRTA_QuadTop: return 0.f;
+	case EVRTA_TextBottom: return H;
+	default: return 0.5f * H;
+	}
+}
+
+void ULeopardToolsSubsystem::CardTick(FTextInfo& Info, bool bShow, const FLinearColor& Col, float Strength, float MaxHW)
+{
+	UStaticMeshComponent* C = Info.Card.Get();
+	UTextRenderComponent* T = Info.Comp.Get();
+	if (!C || !T) return;
+	const bool bVis = bShow && Strength > 0.f && T->ShouldRender() && !GetTextOf(T).IsEmpty();
+	if (C->IsVisible() != bVis) C->SetVisibility(bVis);
+	if (!bVis || !Info.CardMID) return;
+	const FBoxSphereBounds B = T->CalcBounds(FTransform::Identity);   // the text's own space
+	const float Pad = FMath::Max(GCardPad * 2.f * B.BoxExtent.Z, 0.2f);
+	float HW = B.BoxExtent.Y + Pad;
+	if (MaxHW > 0.f) HW = FMath::Min(HW, MaxHW);   // stays on the board (outside it the glow floated in the air)
+	const float HH = B.BoxExtent.Z + Pad;
+	const float Sx = FMath::Max(T->GetComponentScale().X, 0.01f);
+	const FTransform Want(FRotator::ZeroRotator, FVector(B.Origin.X - 0.03f / Sx, B.Origin.Y, B.Origin.Z), FVector(0.0005f, HW * 2.f / 100.f, HH * 2.f / 100.f));
+	if (!C->GetRelativeTransform().Equals(Want, 1e-4f)) C->SetRelativeTransform(Want);
+	Info.CardMID->SetScalarParameterValue(TEXT("HW"), HW);
+	Info.CardMID->SetScalarParameterValue(TEXT("HH"), HH);
+	Info.CardMID->SetScalarParameterValue(TEXT("Pad"), Pad);
+	Info.CardMID->SetScalarParameterValue(TEXT("Glow"), Strength);
+	Info.CardMID->SetVectorParameterValue(TEXT("Color"), Col);
+}
+
+FTransform ULeopardToolsSubsystem::SignHideXf() const
+{
+	// tucked behind the open case lid: a little further from the camera than the lid, and down
+	FVector Lid = SignActor.IsValid() ? SignActor->GetActorLocation() + FVector(30.f, 0.f, 15.f) : FVector::ZeroVector;
+	if (Texts.Num() > 3 && Texts[3].Comp.IsValid()) Lid = Texts[3].Comp->GetComponentLocation();
+	FVector Away(0.f, -1.f, 0.f);
+	if (CamComp.IsValid()) Away = CamComp->GetForwardVector().GetSafeNormal2D();
+	return FTransform(FQuat::Identity, Lid + Away * 14.f + FVector(0.f, 0.f, -15.f), FVector::OneVector);
+}
+
+void ULeopardToolsSubsystem::SignFlightTick(float Now)
+{
+	USceneComponent* Pv = SignPivot.Get();
+	USkeletalMeshComponent* SM = SignMesh.Get();
+	if (!Pv || !SM) return;
+	if (SignFlight == 0)
+	{
+		if (!Pv->GetRelativeTransform().Equals(FTransform::Identity, 1e-4f)) Pv->SetRelativeTransform(FTransform::Identity);
+		return;
+	}
+	const float Dur = 0.6f;
+	const float A = FMath::Clamp((Now - SignFlightStart) / Dur, 0.f, 1.f);
+	if (A >= 1.f)
+	{
+		if (SignFlight == 2)
+		{
+			for (UStaticMeshComponent* C : { BoardFrame.Get(), BoardInner.Get(), BoardOutline.Get() }) { if (C) C->SetVisibility(false); }
+		}
+		SignFlight = 0;
+		Pv->SetRelativeTransform(FTransform::Identity);
+		return;
+	}
+	const float E = FMath::SmoothStep(0.f, 1.f, A);
+	const FTransform Held = SignFlight == 1 ? SM->GetSocketTransform(SignSocket) : SignFlightFrom;
+	FTransform Hide = SignHideXf();
+	Hide.SetRotation(Held.GetRotation());
+	Hide.SetScale3D(Held.GetScale3D() * 0.4f);
+	const FTransform& From = SignFlight == 1 ? Hide : Held;
+	const FTransform& To = SignFlight == 1 ? Held : Hide;
+	// up and over the lid on the way
+	const FVector P0 = From.GetLocation(), P2 = To.GetLocation();
+	const FVector P1 = 0.5f * (P0 + P2) + FVector(0.f, 0.f, 16.f);
+	const FVector Loc = (1.f - E) * (1.f - E) * P0 + 2.f * (1.f - E) * E * P1 + E * E * P2;
+	Pv->SetWorldTransform(FTransform(FQuat::Slerp(From.GetRotation(), To.GetRotation(), E), Loc, FMath::Lerp(From.GetScale3D(), To.GetScale3D(), E)));
 }
 
 void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
@@ -766,46 +1008,70 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 				Tc->SetText(FText::FromString(Best));
 			}
 		}
+		// "GIFTED A SUB / TO / NAME" -> "GIFTED A SUB TO / NAME" (his ask, Nov 29)
+		if (i == 1 && bAlertRunning)
+		{
+			const FString Cur = GetTextOf(Tc).ToString();
+			FString Fixed = Cur.Replace(TEXT("\r\nTO\r\n"), TEXT(" TO\r\n")).Replace(TEXT("\nTO\n"), TEXT(" TO\n"));
+			if (Fixed != Cur) Tc->SetText(FText::FromString(Fixed));
+		}
 
-		// colour + neon (saturated colours on a dark board; the glow comes from bloom on pixels brighter than 1)
+		// colour: the letters keep the alert colour (not over-bright, so it doesn't wash to white); the glow is
+		// around them (halo + wide card), like an outer glow
 		FColor Want = Info.OrigColor;
-		float Glow = 1.f;
 		if (bFx)
 		{
 			FLinearColor L;
 			switch (i)
 			{
-			case 1: L = FMath::Lerp(Col, FLinearColor::White, 0.3f); break;
-			case 2: case 3: case 4: L = FMath::Lerp(Col, FLinearColor::White, 0.7f); break;   // lid text: near-white core, coloured glow (readable on the tinted lid)
-			default: L = Col; break;
+			case 0: L = Col; break;
+			case 1: L = FMath::Lerp(Col, FLinearColor::White, 0.15f); break;
+			default: L = FMath::Lerp(Col, FLinearColor::White, 0.45f); break;   // lid: lighter core so it reads on the blue lid
 			}
-			Want = L.ToFColor(true);
-			Glow = 1.6f + 0.3f * FMath::Sin(T * 6.f);
+			Want = L.ToFColor(false);   // text vertex colour is read as linear: no sRGB step (that washed it toward lavender)
 		}
 		if (Tc->TextRenderColor != Want) Tc->SetTextRenderColor(Want);
-		if (UTextRenderComponent* H = Info.Halo.Get())
+		const bool bShowHalo = bFx && S.NeonGlow > 0.f && GHaloGlow > 0.f && Tc->ShouldRender();
 		{
-			const bool bShowHalo = bFx && S.NeonGlow > 0.f && Tc->ShouldRender();
-			if (H->IsVisible() != bShowHalo) H->SetVisibility(bShowHalo);
-			if (bShowHalo)
+			const FText Tx = GetTextOf(Tc);
+			const FColor HC = Col.ToFColor(false);
+			const float R = GHaloR * Tc->WorldSize;
+			for (int32 k = 0; k <= Info.HaloRing.Num(); ++k)
 			{
-				const FText Tx = GetTextOf(Tc);
+				UTextRenderComponent* H = k == 0 ? Info.Halo.Get() : Info.HaloRing[k - 1].Get();
+				if (!H) continue;
+				if (H->IsVisible() != bShowHalo) H->SetVisibility(bShowHalo);
+				if (!bShowHalo) continue;
 				if (!GetTextOf(H).EqualTo(Tx)) H->SetText(Tx);
 				if (H->WorldSize != Tc->WorldSize) H->SetWorldSize(Tc->WorldSize);
-				FTransform Rt = Tc->GetRelativeTransform();
-				Rt.AddToTranslation(Rt.GetRotation().RotateVector(FVector(-0.06f, 0.f, 0.f)));
-				H->SetRelativeTransform(Rt);
-				const FColor HC = Col.ToFColor(true);
 				if (H->TextRenderColor != HC) H->SetTextRenderColor(HC);
-				if (Info.HaloMID) Info.HaloMID->SetScalarParameterValue(TEXT("Glow"), (1.0f + 0.15f * FMath::Sin(T * 6.f)) * FMath::Clamp(S.NeonGlow, 0.f, 4.f));
+				// behind the letters; ring 1 (6 copies) at R, ring 2 (6 copies, turned 30 deg) at 2R
+				float Dy = 0.f, Dz = 0.f;
+				if (k > 0)
+				{
+					const int32 Ring = (k - 1) / 6;
+					const float Ang = FMath::DegreesToRadians(60.f * ((k - 1) % 6) + 30.f * Ring);
+					Dy = (Ring + 1) * R * FMath::Cos(Ang);
+					Dz = (Ring + 1) * R * FMath::Sin(Ang);
+				}
+				const FTransform HaloXf(FRotator::ZeroRotator, FVector(-0.05f, Dy, Dz));
+				if (!H->GetRelativeTransform().Equals(HaloXf, 1e-4f)) H->SetRelativeTransform(HaloXf);
+			}
+			if (bShowHalo && Info.HaloMID)
+			{
+				Info.HaloMID->SetScalarParameterValue(TEXT("Glow"), GHaloGlow * (1.0f + 0.12f * FMath::Sin(T * 6.f)) * FMath::Clamp(S.NeonGlow, 0.f, 4.f));
+				Info.HaloMID->SetScalarParameterValue(TEXT("HaloEdge"), GHaloEdge);
 			}
 		}
-		if (Info.Neon) Info.Neon->SetScalarParameterValue(TEXT("Glow"), Glow);
-		const FVector WantScale = Info.OrigScale * Pop;
-		if (!Tc->GetRelativeScale3D().Equals(WantScale, 1e-4)) Tc->SetRelativeScale3D(WantScale);
+		if (Info.Neon) Info.Neon->SetScalarParameterValue(TEXT("Glow"), bFx ? (i >= 2 ? GLidTextGlow : GTextGlow) : 1.f);
+		if (i >= 2 || !bSignSetup)
+		{
+			const FVector WantScale = Info.OrigScale * Pop;
+			if (!Tc->GetRelativeScale3D().Equals(WantScale, 1e-4)) Tc->SetRelativeScale3D(WantScale);
+		}
 	}
 
-	// ---- fit: board width follows the widest sign text, long names shrink
+	// ---- fit
 	auto Natural = [](const FTextInfo& Info) -> float
 	{
 		const UTextRenderComponent* Tc = Info.Comp.Get();
@@ -819,85 +1085,151 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		const float Want = (Natural > Allowed && Natural > 0.f) ? Info.OrigSize * Allowed / Natural : Info.OrigSize;
 		if (FMath::Abs(Tc->WorldSize - Want) > 1e-3f) Tc->SetWorldSize(Want);
 	};
-	// how far the text reaches above its origin, by vertical alignment
-	auto Above = [](const UTextRenderComponent* Tc, float H) -> float
-	{
-		switch (Tc->VerticalAlignment)
-		{
-		case EVRTA_TextTop: case EVRTA_QuadTop: return 0.f;
-		case EVRTA_TextBottom: return H;
-		default: return 0.5f * H;
-		}
-	};
 
 	USkeletalMeshComponent* SM = SignMesh.Get();
 	const bool bSignShown = SM && SM->IsVisible();
-	if (bSignShown && !bSignWasShown) SignShownAt = Now;
+	if (bSignShown && !bSignWasShown)
+	{
+		SignShownAt = Now;
+		if (S.bSmoothPoses && Now > 2.f && SignPivot.IsValid()) { SignFlight = 1; SignFlightStart = Now; }
+	}
+	else if (!bSignShown && bSignWasShown && S.bSmoothPoses && Now > 2.f && SignPivot.IsValid())
+	{
+		SignFlight = 2; SignFlightStart = Now; SignFlightFrom = SignPivot->GetComponentTransform();
+	}
 	bSignWasShown = bSignShown;
 
-	if (bSignSetup && Texts.Num() >= 2 && Texts[0].Comp.IsValid() && Texts[1].Comp.IsValid())
+	// ---- sign: laid out from his hands every frame (centred between them, tilted with them, bottom edge in his fingers)
+	if (bSignSetup && bSignShown && Texts.Num() >= 2 && Texts[0].Comp.IsValid() && Texts[1].Comp.IsValid())
 	{
 		UTextRenderComponent* UserT = Texts[0].Comp.Get();
 		UTextRenderComponent* ActT = Texts[1].Comp.Get();
+		const FTransform NameW = UserTextRel * SM->GetSocketTransform(SignSocket);
+		auto Grip = [&](const TCHAR* Wrist, const TCHAR* Knuckle)
+		{
+			return NameW.InverseTransformPosition(FMath::Lerp(SM->GetBoneLocation(Wrist), SM->GetBoneLocation(Knuckle), GGripT));
+		};
+		const FVector GL = Grip(TEXT("Wrist_L"), TEXT("MiddleFinger2_L"));
+		const FVector GR = Grip(TEXT("Wrist_R"), TEXT("MiddleFinger2_R"));
+		const FVector Lo = GL.Y < GR.Y ? GL : GR;
+		const FVector Hi = GL.Y < GR.Y ? GR : GL;
+		const float Span = FVector2D(Hi.Y - Lo.Y, Hi.Z - Lo.Z).Size();
+		const FQuat Tilt(FVector::ForwardVector, FMath::Atan2(Hi.Z - Lo.Z, Hi.Y - Lo.Y));
+		const FVector Mid = 0.5f * (Lo + Hi);
+		const FTransform BoardF(Tilt, FVector(FMath::Max(Lo.X, Hi.X), Mid.Y, Mid.Z));   // board frame: origin between his grips
+
 		const float N0 = Natural(Texts[0]);
 		const float N1 = Natural(Texts[1]);
 		const float Need = FMath::Max(N0, N1) + GMargin;
-		const float Target = S.bFitSign ? FMath::Clamp(Need, GDefInner, GMaxInner) : GDefInner;
-		BoardInnerW = (FMath::Abs(Target - BoardInnerW) < 0.01f || !bSignShown) ? Target : FMath::Lerp(BoardInnerW, Target, FMath::Min(1.f, Dt * 12.f));
+		const float Grips = Span + 2.f * GGripPad;
+		BoardInnerW = S.bFitSign ? FMath::Clamp(FMath::Max(Need, Grips), GDefInner, GSignMaxInner) : FMath::Max(GDefInner, Grips);
 		SetSize(Texts[0], N0, BoardInnerW - GMargin);
 		SetSize(Texts[1], N1, BoardInnerW - GMargin);
 
-		// vertical layout in the name's frame: the action text (1-3 lines) starts below the name instead of
-		// overlapping it, and the board grows down to hold every line
-		const float UserH = UserT->GetTextLocalSize().Z;
-		const float ActH = ActT->GetTextLocalSize().Z;
-		const float UserTop = Above(UserT, UserH);
-		const float UserBottom = UserTop - UserH;
-		FTransform AU = Texts[1].OrigRel * UserTextRel.Inverse();
-		const float ActTop0 = AU.GetLocation().Z + Above(ActT, ActH);
-		const float Shift = FMath::Min(0.f, (UserBottom - 0.25f) - ActTop0);
-		const float ActBottom = ActTop0 + Shift - ActH;
-		// his hands hold the bottom edge, so a taller text block lifts the name and grows the board upward
-		const float OrigBottom = GBoardCenter.Z - 0.5f * GInnerH;
-		const float Lift = FMath::Clamp((OrigBottom + 0.35f) - ActBottom, 0.f, 8.f);
-		AU.AddToTranslation(FVector(0.f, 0.f, Shift + Lift));
-		const FVector WantLoc = (AU * UserTextRel).GetLocation();
-		if (!ActT->GetRelativeLocation().Equals(WantLoc, 1e-3)) ActT->SetRelativeLocation(WantLoc);
-		const FVector UserLoc = (FTransform(FVector(0.f, 0.f, Lift)) * UserTextRel).GetLocation();
-		if (!UserT->GetRelativeLocation().Equals(UserLoc, 1e-3)) UserT->SetRelativeLocation(UserLoc);
-		const float InTop = FMath::Max(GBoardCenter.Z + 0.5f * GInnerH, UserTop + Lift + 0.5f);
-		const float InBot = FMath::Max(InTop - 14.f, FMath::Min(OrigBottom, ActBottom + Lift - 0.6f));
+		// stack from the bottom edge up: action text, then the name
+		const FVector Su = UserTextRel.GetScale3D();
+		const FVector ScU = FVector(Pop);
+		const FVector ScA = Texts[1].OrigScale * Pop / Su;
+		const float UserH = UserT->GetTextLocalSize().Z * ScU.Z;
+		const float ActH = ActT->GetTextLocalSize().Z * ScA.Z;
+		const float InBot = GGripZ + GBorder;
+		const float ActBottom = InBot + 0.45f;
+		const float UserBottom = ActBottom + ActH + 0.3f;
+		const float InTop = UserBottom + UserH + 0.5f;
 		const float InH = InTop - InBot;
-		const float InCZ = 0.5f * (InTop + InBot);
-		if (bSignShown && Now - SignShownAt >= 0.5f && Now - SignShownAt < 0.5f + Dt)
-			LogLine(FString::Printf(TEXT("Layout: userH %.2f actH %.2f valign %d/%d actTop0 %.2f shift %.2f lift %.2f actBottom %.2f inner %.2f..%.2f actX %.2f"), UserH, ActH, (int32)UserT->VerticalAlignment, (int32)ActT->VerticalAlignment, ActTop0, Shift, Lift, ActBottom, InBot, InTop, AU.GetLocation().X));
-		// board sits clearly behind every text (lower lines were hidden behind it when the sign tilts)
-		const float Back = FMath::Min(0.f, AU.GetLocation().X);
+		const float TextX = GGripX + 0.35f;
+		auto HOff = [](const UTextRenderComponent* Tc, float W)
+		{
+			return Tc->HorizontalAlignment == EHTA_Left ? -0.5f * W : (Tc->HorizontalAlignment == EHTA_Right ? 0.5f * W : 0.f);
+		};
+		const FQuat RotA = (Texts[1].OrigRel * UserTextRel.Inverse()).GetRotation();
+		const FVector UserLoc(TextX, HOff(UserT, UserT->GetTextLocalSize().Y * ScU.Y), UserBottom + UserH - TextAbove(UserT, UserH));
+		const FVector ActLoc(TextX, HOff(ActT, ActT->GetTextLocalSize().Y * ScA.Y), ActBottom + ActH - TextAbove(ActT, ActH));
+		const FTransform UserRel = FTransform(FQuat::Identity, UserLoc, ScU) * BoardF * UserTextRel;
+		const FTransform ActRel = FTransform(RotA, ActLoc, ScA) * BoardF * UserTextRel;
+		if (!UserT->GetRelativeTransform().Equals(UserRel, 1e-4f)) UserT->SetRelativeTransform(UserRel);
+		if (!ActT->GetRelativeTransform().Equals(ActRel, 1e-4f)) ActT->SetRelativeTransform(ActRel);
 
-		const float Open = S.bSmoothPoses ? FMath::SmoothStep(0.f, 1.f, FMath::Clamp((Now - SignShownAt) / 0.35f, 0.f, 1.f)) : 1.f;
-		const float W = BoardInnerW * FMath::Lerp(0.2f, 1.f, Open);
-		const float Hh = InH * FMath::Lerp(0.2f, 1.f, Open);
+		if (Now - SignShownAt >= 0.7f && Now - SignShownAt < 0.7f + Dt)
+			LogLine(FString::Printf(TEXT("Sign grip: L(%.2f %.2f %.2f) R(%.2f %.2f %.2f) span %.2f tilt %.1f deg, inner %.2f x %.2f, need %.2f"),
+				GL.X, GL.Y, GL.Z, GR.X, GR.Y, GR.Z, Span, FMath::RadiansToDegrees(FMath::Atan2(Hi.Z - Lo.Z, Hi.Y - Lo.Y)), BoardInnerW, InH, Need));
+
+		const float InCZ = 0.5f * (InTop + InBot);
 		auto Place = [&](UStaticMeshComponent* C, float X, float Thick, float Wd, float Ht)
 		{
 			if (!C) return;
-			const FTransform Local(FRotator::ZeroRotator, FVector(Back + X, GBoardCenter.Y, InCZ), FVector(Thick, Wd, Ht) / 100.f);
-			C->SetRelativeTransform(Local * UserTextRel);
-			if (C->IsVisible() != bSignShown) C->SetVisibility(bSignShown);
+			C->SetRelativeTransform(FTransform(FQuat::Identity, FVector(GGripX + X, 0.f, InCZ), FVector(Thick, Wd, Ht) / 100.f) * BoardF * UserTextRel);
+			if (!C->IsVisible()) C->SetVisibility(true);
 		};
-		Place(BoardFrame.Get(), -1.15f, 0.4f, W + 2 * GBorder, Hh + 2 * GBorder);
-		Place(BoardInner.Get(), -0.9f, 0.02f, W, Hh);
-		Place(BoardOutline.Get(), -1.25f, 0.4f, W + 2 * GBorder + 0.3f, Hh + 2 * GBorder + 0.3f);
-		// dark panel while the neon text is up, Artdeck's light grey otherwise
+		Place(BoardFrame.Get(), -0.25f, 0.4f, BoardInnerW + 2 * GBorder, InH + 2 * GBorder);
+		Place(BoardInner.Get(), 0.f, 0.02f, BoardInnerW, InH);
+		Place(BoardOutline.Get(), -0.35f, 0.4f, BoardInnerW + 2 * GBorder + 0.3f, InH + 2 * GBorder + 0.3f);
 		if (UStaticMeshComponent* In = BoardInner.Get())
 		{
 			UMaterialInterface* WantMat = (bFx && BoardMatDark) ? BoardMatDark : BoardMatIn;
 			if (WantMat && In->GetMaterial(0) != WantMat) In->SetMaterial(0, WantMat);
 		}
 	}
-	// case texts: shrink only
+	else if (!bSignShown && SignFlight != 2)
+	{
+		for (UStaticMeshComponent* C : { BoardFrame.Get(), BoardInner.Get(), BoardOutline.Get() }) { if (C && C->IsVisible()) C->SetVisibility(false); }
+	}
+	else if (!bSignShown && SignFlight == 2)
+	{
+		for (UStaticMeshComponent* C : { BoardFrame.Get(), BoardInner.Get(), BoardOutline.Get() }) { if (C && !C->IsVisible()) C->SetVisibility(true); }
+	}
+	SignFlightTick(Now);
+
+	// ---- case lid texts: shrink to fit, then stack the visible lines so they never overlap (they did while popping)
 	for (int32 i = 2; i < Texts.Num(); ++i)
 	{
 		if (Texts[i].LimitLocal > 0.f) SetSize(Texts[i], Natural(Texts[i]), Texts[i].LimitLocal);
+	}
+	if (Texts.Num() >= 5 && Texts[2].Comp.IsValid())
+	{
+		const FTransform& R0 = Texts[2].OrigRel;
+		const FVector Up = R0.GetRotation().GetUpVector();
+		TArray<int32, TInlineAllocator<3>> Lines;
+		float Total = 0.f, Zc = 0.f;
+		for (int32 i = 2; i < 5; ++i)
+		{
+			UTextRenderComponent* Tc = Texts[i].Comp.Get();
+			if (!Tc || !Tc->ShouldRender() || GetTextOf(Tc).IsEmpty()) continue;
+			Lines.Add(i);
+			Total += Tc->GetTextLocalSize().Z * Tc->GetRelativeScale3D().Z;
+			Zc += FVector::DotProduct(Texts[i].OrigRel.GetLocation() - R0.GetLocation(), Up);
+		}
+		if (Lines.Num() > 0)
+		{
+			const float Gap = 0.35f;
+			Total += Gap * (Lines.Num() - 1);
+			Zc /= Lines.Num();
+			float Top = Zc + 0.5f * Total;
+			for (int32 i : Lines)
+			{
+				UTextRenderComponent* Tc = Texts[i].Comp.Get();
+				const float H = Tc->GetTextLocalSize().Z * Tc->GetRelativeScale3D().Z;
+				const float Z = Top - TextAbove(Tc, H);
+				const float Zo = FVector::DotProduct(Texts[i].OrigRel.GetLocation() - R0.GetLocation(), Up);
+				const FVector Loc = Texts[i].OrigRel.GetLocation() + Up * (Z - Zo);
+				if (!Tc->GetRelativeLocation().Equals(Loc, 1e-3)) Tc->SetRelativeLocation(Loc);
+
+				Top -= H + Gap;
+			}
+		}
+	}
+
+	// ---- wide soft glow behind every line
+	for (int32 i = 0; i < Texts.Num(); ++i)
+	{
+		const bool bShow = bFx && S.NeonGlow > 0.f;
+		float MaxHW = 0.f;
+		if (i < 2 && Texts[i].Comp.IsValid())
+		{
+			const float Ratio = FMath::Max(Texts[i].Comp->GetRelativeScale3D().Y / FMath::Max(UserTextRel.GetScale3D().Y, 0.01f), 0.01f);
+			MaxHW = 0.5f * BoardInnerW / Ratio;
+		}
+		CardTick(Texts[i], bShow, Col, GCardGlow * FMath::Clamp(S.NeonGlow, 0.f, 4.f) * (i >= 2 ? 0.7f : 1.f), MaxHW);
 	}
 }
 
@@ -1084,10 +1416,17 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 	{
 		Env = 1.f - (Now - AlertEnd) / 0.6f;
 	}
-	// the case lid takes the alert colour (kept dark so its text stays readable) and the light comes from it
+	// the light comes from the case lid. Sign alerts: the lid itself glows in the alert colour. Alerts with text
+	// on the lid: the lid stays blue and its glowing text is the light (his ask, Nov 29)
+	bool bLidText = false;
+	for (int32 i = 2; i < Texts.Num(); ++i)
+	{
+		const UTextRenderComponent* Tc = Texts[i].Comp.Get();
+		if (Tc && Tc->ShouldRender() && !GetTextOf(Tc).IsEmpty()) bLidText = true;
+	}
 	if (UMaterialInstanceDynamic* Lid = LidMID)
 	{
-		const FLinearColor Want = FMath::Lerp(LidOrig, Col * 0.12f, FMath::Clamp(Env, 0.f, 1.f));
+		const FLinearColor Want = bLidText ? LidOrig : FMath::Lerp(LidOrig, Col * 0.55f, FMath::Clamp(Env, 0.f, 1.f));
 		FLinearColor Have;
 		Lid->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Color")), Have);
 		if (!Have.Equals(Want, 1e-3f)) Lid->SetVectorParameterValue(TEXT("Color"), Want);
@@ -1111,7 +1450,8 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 		PP.bOverride_BloomThreshold = true;
 		PP.BloomThreshold = bNeon ? 1.0f : -1.f;
 		PP.bOverride_BloomIntensity = true;
-		PP.BloomIntensity = FMath::Max(FMath::Clamp(S.Bloom, 0.f, 8.f), bNeon ? 3.f * S.NeonGlow : 0.f);
+		// letters stay at brightness 1 (no bloom on them, so their colour shows); sparkles still bloom
+		PP.BloomIntensity = FMath::Max(FMath::Clamp(S.Bloom, 0.f, 8.f), bNeon ? 1.2f * S.NeonGlow : 0.f);
 	}
 }
 

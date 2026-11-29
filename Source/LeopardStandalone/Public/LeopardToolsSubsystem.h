@@ -89,6 +89,7 @@ public:
 	void ResetSettings();
 	void SendSub(bool bResub);
 	void SendGift(bool bBomb);
+	void NoteMenuGift() { ++MenuGiftsPending; }
 	void SendCheer();
 	void QuickSub(int32 Tier);
 	void QuickGift(int32 Count);
@@ -182,7 +183,37 @@ private:
 		FTransform OrigRel;
 		TWeakObjectPtr<UTextRenderComponent> Halo;   // copy behind the text drawing the neon glow
 		UMaterialInstanceDynamic* HaloMID = nullptr;
+		TArray<TWeakObjectPtr<UTextRenderComponent>> HaloRing;   // faint copies around it: a wider, softer glow, no boxes
+		TWeakObjectPtr<UStaticMeshComponent> Card;   // wide soft glow behind the line (reaches past the word ends)
+		UMaterialInstanceDynamic* CardMID = nullptr;
 	};
+	void CardTick(FTextInfo& Info, bool bShow, const FLinearColor& Col, float Strength, float MaxHW);
+	// Artdeck's alert timing = Delay nodes in the sign Blueprint (10-15 s) and the level Blueprint (16 s per queue item).
+	// We run those two actors' clocks slower/faster (their meshes' animation speed is compensated, so he moves normally):
+	// hold while the sound plays, skip ahead once it has ended, skip the dead wait before the next queued alert.
+	void SetAlertClock(float Rate);
+	float ClockRate = -1.f;
+	// UE 5.5 runs Delay nodes on the world's frame time whatever an actor's dilation is, so we advance those two
+	// actors' Delays ourselves early each frame (before the engine does), by frame time x ClockRate
+	struct FLeoClockTick* ClockTickFn = nullptr;
+	void ShutdownClock();
+public:
+	void ClockTick(float DeltaTime);
+private:
+	double HoldStartReal = -1.0;
+	int32 QueueDropped = 0;
+	FLeoAlert QueueFront;            // front of Artdeck's queue = the alert playing now
+	bool bHaveFront = false;
+	int32 MenuGiftsPending = 0;     // menu "Gift 1 sub" after a test bomb: don't let Artdeck swallow it
+	class FBoolProperty* RecentBombProp = nullptr;
+	// sign: everything on it hangs off a pivot so it can fly from behind the case to his hands and back
+	TWeakObjectPtr<USceneComponent> SignPivot;
+	FName SignSocket;
+	int32 SignFlight = 0;            // 0 none, 1 case -> hands, 2 hands -> case
+	float SignFlightStart = -100.f;
+	FTransform SignFlightFrom;
+	FTransform SignHideXf() const;
+	void SignFlightTick(float Now);
 	// case lid takes the alert colour and is where the alert light comes from
 	TWeakObjectPtr<UStaticMeshComponent> CaseBody;
 	UMaterialInstanceDynamic* LidMID = nullptr;
