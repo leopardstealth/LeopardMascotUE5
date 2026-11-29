@@ -6,6 +6,7 @@
 
 #include "Async/Async.h"
 #include "AudioDevice.h"
+#include "Sound/SoundSubmix.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
@@ -257,6 +258,7 @@ bool ULeopardToolsSubsystem::TestRunStep(const FString& Line, float Now)
 		else if (K == TEXT("bloom")) S.Bloom = V;
 		else if (K == TEXT("ghostfloat")) S.bGhostFloat = B;
 		else if (K == TEXT("flipalpha")) S.bFlipAlpha = B;
+		else if (K == TEXT("endwithsound")) S.bEndWithSound = B;
 		ApplySettings();
 		return true;
 	}
@@ -278,7 +280,8 @@ void ULeopardToolsSubsystem::TestTick(float Now)
 	if (TestFrameNo == 0)
 	{
 		// mute (alerts still run their sounds so any "sound finished" logic keeps working)
-		if (GEngine) { FAudioDeviceHandle Dev = GEngine->GetMainAudioDevice(); if (Dev.IsValid()) Dev->SetTransientPrimaryVolume(0.f); }
+		// muted after the level meter (master submix output volume), so ending alerts with their sound still works
+		if (USoundSubmix* Master = GetMasterSubmix()) Master->SetSubmixOutputVolume(GetWorld(), 0.f);
 		TestDumpScene();
 	}
 	++TestFrameNo;
@@ -382,9 +385,9 @@ void ULeopardToolsSubsystem::TestReport(float Now, const FString& FrameFile, con
 		if (PC) PC->ProjectWorldLocationToScreen(W, S, false);
 		return FString::Printf(TEXT("[%.0f,%.0f]"), S.X, S.Y);
 	};
-	FString J = FString::Printf(TEXT("{\"ev\":\"frame\",\"t\":%.3f,\"file\":\"%s\",\"mark\":\"%s\",\"alert\":%d,\"kind\":%d,\"tier\":%d,\"bits\":%d,\"count\":%d,\"name\":\"%s\",\"pending\":%d,\"particles\":%d,\"light\":%.3f,\"boardW\":%.2f"),
+	FString J = FString::Printf(TEXT("{\"ev\":\"frame\",\"t\":%.3f,\"file\":\"%s\",\"mark\":\"%s\",\"alert\":%d,\"kind\":%d,\"tier\":%d,\"bits\":%d,\"count\":%d,\"name\":\"%s\",\"pending\":%d,\"particles\":%d,\"light\":%.3f,\"boardW\":%.2f,\"snd\":%.4f,\"envAge\":%.3f,\"chgAge\":%.3f,\"shown\":%d,\"ff\":%d"),
 		Now, *FrameFile, *JsonEsc(Label.IsEmpty() ? TestLabel : Label), bAlertRunning ? 1 : 0, Current.Kind, Current.Tier, Current.Bits, Current.Count, *JsonEsc(Current.Name),
-		Pending.Num(), Particles.Num(), LastLight, BoardInnerW);
+		Pending.Num(), Particles.Num(), LastLight, BoardInnerW, SoundLevel, (float)(FPlatformTime::Seconds() - LastEnvReal), (float)(FPlatformTime::Seconds() - LevelChangedReal), bAlertShown ? 1 : 0, bFastForward ? 1 : 0);
 
 	// texts
 	J += TEXT(",\"texts\":[");

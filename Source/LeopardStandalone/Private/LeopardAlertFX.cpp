@@ -21,6 +21,9 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "UObject/UnrealType.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundSubmix.h"
+#include "Sound/AudioSettings.h"
 #include "UObject/UObjectIterator.h"
 
 // ================================================================ pose data (changes 1 + 2)
@@ -172,6 +175,7 @@ void ULeopardToolsSubsystem::Tick(float DeltaTime)
 	if (!bSceneFound) return;
 	HookTwitch(Now);
 	TrackAlerts(Now);
+	SoundTick(Now);
 	GhostTick(Now);
 	TextTick(Now, Dt);
 	FxTick(Now, Dt);
@@ -354,15 +358,113 @@ void ULeopardToolsSubsystem::OnAlertStart(float Now)
 	AlertStart = Now;
 	Current = FLeoAlert();
 	if (Pending.Num() > 0) { Current = Pending[0]; Pending.RemoveAt(0); }
-	GhostHop();
-	ConfettiAt = Now + 0.35f;
+	bNextFromQueue = false;
+	bAlertShown = false;   // confetti, hop, light and neon wait until the sign or sax actually appears (SoundTick)
+	bHeardSound = false; QuietSince = -1.f; SoundStart = -1.f; HeardTotal = 0.f;
 	LogLine(FString::Printf(TEXT("Alert start: kind %d tier %d bits %d count %d name %s (pending left %d)"), Current.Kind, Current.Tier, Current.Bits, Current.Count, *Current.Name, Pending.Num()));
+}
+
+USoundSubmix* ULeopardToolsSubsystem::GetMasterSubmix()
+{
+	const UAudioSettings* AS = GetDefault<UAudioSettings>();
+	return AS ? Cast<USoundSubmix>(AS->MasterSubmix.TryLoad()) : nullptr;
+}
+
+void ULeopardToolsSubsystem::OnEnvelope(const TArray<float>& Envelope)
+{
+	float M = 0.f;
+	for (float V : Envelope) M = FMath::Max(M, V);
+	LastEnvReal = FPlatformTime::Seconds();
+	if (FMath::Abs(M - PrevLevel) > 1e-6f) LevelChangedReal = LastEnvReal;
+	PrevLevel = M;
+	SoundLevel = M;
+}
+
+void ULeopardToolsSubsystem::SoundTick(float Now)
+{
+	UWorld* World = GetWorld();
+	if (!bEnvelopeOn)
+	{
+		bEnvelopeOn = true;
+		if (USoundSubmix* Master = GetMasterSubmix())
+		{
+			Master->StartEnvelopeFollowing(World);
+			FOnSubmixEnvelopeBP D;
+			D.BindUFunction(this, GET_FUNCTION_NAME_CHECKED(ULeopardToolsSubsystem, OnEnvelope));
+			Master->AddEnvelopeFollowerDelegate(World, D);
+			LogLine(FString::Printf(TEXT("Listening to the sound output (%s)"), *Master->GetName()));
+		}
+		else LogLine(TEXT("No master submix: alerts keep Artdeck's length"));
+	}
+
+	// the alert really showed: now the effects start (Artdeck starts and silently drops the single gifts that follow a bomb)
+	// queued alerts play back to back while Artdeck's running flag stays on: back to sitting = that one is done
+	const bool bPoseUp = (SignMesh.IsValid() && SignMesh->IsVisible()) || (SaxMesh.IsValid() && SaxMesh->IsVisible());
+	if (bAlertRunning && bAlertShown && !bPoseUp && !bFastForward)
+	{
+		bAlertShown = false;
+		bNextFromQueue = true;
+		bHeardSound = false; QuietSince = -1.f; SoundStart = -1.f; HeardTotal = 0.f;
+		AlertEnd = Now;
+	}
+	if (bAlertRunning && !bAlertShown && bPoseUp)
+	{
+		if (bNextFromQueue && Pending.Num() > 0)
+		{
+			Current = Pending[0];
+			Pending.RemoveAt(0);
+			LogLine(FString::Printf(TEXT("Next queued alert: kind %d tier %d name %s"), Current.Kind, Current.Tier, *Current.Name));
+		}
+		bNextFromQueue = false;
+		bAlertShown = true;
+		AlertStart = Now;
+		GhostHop();
+		ConfettiAt = Now + 0.35f;
+	}
+
+	const double Real = FPlatformTime::Seconds();
+	if (bFastForward)
+	{
+		// run Artdeck's remaining wait quickly until he's back to sitting (or the alert is over)
+		const bool bBack = BaseMesh.IsValid() && BaseMesh->IsVisible();
+		if (!bAlertRunning || bBack || Real - FastStartReal > 3.0)
+		{
+			UGameplayStatics::SetGlobalTimeDilation(World, 1.f);
+			bFastForward = false;
+			LogLine(FString::Printf(TEXT("Alert wrap-up done in %.2f s real time"), Real - FastStartReal));
+		}
+		return;
+	}
+	const float Dt = FMath::Clamp(Now - LastSoundNow, 0.f, 0.1f);
+	LastSoundNow = Now;
+	if (!bAlertRunning || !bAlertShown) { HeardTotal = 0.f; return; }
+	if (!Settings.bEndWithSound) return;
+	// subs play ~0.4 s of sound, ~1.8 s of quiet, then the clip: only end after real sound and a longer quiet
+	const float Level = (Real - LastEnvReal > 0.25 || Real - LevelChangedReal > 0.3) ? 0.f : SoundLevel;
+	if (Level > 0.004f)
+	{
+		if (!bHeardSound) SoundStart = Now;
+		bHeardSound = true;
+		HeardTotal += Dt;
+		QuietSince = -1.f;
+	}
+	else if (bHeardSound)
+	{
+		if (QuietSince < 0.f) QuietSince = Now;
+		else if (Now - QuietSince > 0.6f && HeardTotal >= 1.5f && Now - AlertStart >= 3.f && !(BaseMesh.IsValid() && BaseMesh->IsVisible()))
+		{
+			LogLine(FString::Printf(TEXT("Sound ended (%.1f s long, alert up %.1f s): wrapping up the alert"), QuietSince - SoundStart, Now - AlertStart));
+			UGameplayStatics::SetGlobalTimeDilation(World, 15.f);
+			bFastForward = true;
+			FastStartReal = Real;
+		}
+	}
 }
 
 void ULeopardToolsSubsystem::OnAlertEnd(float Now)
 {
 	bAlertRunning = false;
-	AlertEnd = Now;
+	if (bAlertShown) AlertEnd = Now;   // a swallowed alert (gift after a bomb) leaves no light fade
 	LogLine(FString::Printf(TEXT("Alert end after %.1f s"), Now - AlertStart));
 }
 
@@ -494,7 +596,7 @@ void ULeopardToolsSubsystem::GhostTick(float Now)
 static const float GBorder = 0.4f;          // frame border, local
 static const float GDefInner = 7.9f;        // Artdeck's inner width
 static const float GInnerH = 6.33f;
-static const float GMaxInner = 18.f;        // ~57 world units wide at most
+static const float GMaxInner = 10.5f;       // his hands only reach the corners up to about this; longer names shrink (Nov 29)
 static const float GMargin = 1.2f;
 static const FVector GBoardCenter(0.f, -0.043f, -1.012f);
 
@@ -523,6 +625,27 @@ void ULeopardToolsSubsystem::SetupSignAndTexts()
 			Info.Neon->SetScalarParameterValue(TEXT("Glow"), 1.f);
 			T->SetTextMaterial(Info.Neon);
 		}
+		// neon glow: a copy behind the text with the distance-field halo material (additive, fuzzy)
+		if (UMaterialInterface* HaloMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/LeopardTools/M_TextHalo.M_TextHalo")))
+		{
+			UTextRenderComponent* H = NewObject<UTextRenderComponent>(A, *(FString(TEXT("LeopardHalo_")) + FString(Names[i]).Replace(TEXT(" "), TEXT("_"))));
+			H->SetupAttachment(T->GetAttachParent(), T->GetAttachSocketName());
+			H->SetFont(T->Font);
+			H->SetHorizontalAlignment(T->HorizontalAlignment);
+			H->SetVerticalAlignment(T->VerticalAlignment);
+			H->SetXScale(T->XScale); H->SetYScale(T->YScale);
+			H->SetHorizSpacingAdjust(T->HorizSpacingAdjust); H->SetVertSpacingAdjust(T->VertSpacingAdjust);
+			H->SetWorldSize(T->WorldSize);
+			H->SetRelativeTransform(T->GetRelativeTransform());
+			H->SetCastShadow(false);
+			Info.HaloMID = UMaterialInstanceDynamic::Create(HaloMat, H);
+			KeepAlive.Add(Info.HaloMID);
+			H->SetTextMaterial(Info.HaloMID);
+			H->SetVisibility(false);
+			H->RegisterComponent();
+			A->AddInstanceComponent(H);
+			Info.Halo = H;
+		}
 	}
 
 	// replace Artdeck's fixed board with one that can grow
@@ -537,6 +660,17 @@ void ULeopardToolsSubsystem::SetupSignAndTexts()
 		Empty != nullptr, MatIn != nullptr, MatOut != nullptr, MatLine != nullptr, NeonMat != nullptr));
 	// the sax lying in the case (flies to his hands instead of teleporting)
 	CaseSax = FindCompNamed<UStaticMeshComponent>(A, TEXT("SM_Instrument1"));
+	CaseBody = FindCompNamed<UStaticMeshComponent>(A, TEXT("SM_Instrument"));
+	if (UStaticMeshComponent* CB = CaseBody.Get())
+	{
+		const int32 Slot = CB->GetMaterialIndex(TEXT("Panel_mat"));
+		if (Slot != INDEX_NONE)
+		{
+			LidMID = CB->CreateDynamicMaterialInstance(Slot);
+			if (LidMID) { KeepAlive.Add(LidMID); LidMID->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Color")), LidOrig); }
+		}
+		LogLine(FString::Printf(TEXT("Lid: slot %d mid %d colour %s"), Slot, LidMID != nullptr, *LidOrig.ToString()));
+	}
 	if (CaseSax.IsValid()) CaseSaxRel = CaseSax->GetRelativeTransform();
 	if (USkeletalMeshComponent* Sax = SaxMesh.Get())
 	{
@@ -595,7 +729,7 @@ void ULeopardToolsSubsystem::SetupSignAndTexts()
 void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 {
 	const FLeopardAlertSettings& S = Settings;
-	const bool bFx = S.bTextFX && bAlertRunning;
+	const bool bFx = S.bTextFX && bAlertRunning && bAlertShown;
 	const FLinearColor Col = AlertColor();
 	const float T = Now - AlertStart;
 
@@ -622,10 +756,10 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 			Cur.RemoveFromEnd(TEXT("..."));
 			Cur.RemoveFromEnd(TEXT("…"));
 			Cur.RemoveFromEnd(TEXT("-"));
-			FString Best = FullName;
+			FString Best = (FullName.EndsWith(TEXT("-")) || FullName.EndsWith(TEXT("..."))) ? Cur.ToUpper() : FullName;
 			for (int32 n = RecentNames.Num() - 1; n >= 0; --n)
 			{
-				if (RecentNames[n].Len() > Best.Len() && RecentNames[n].StartsWith(Cur, ESearchCase::IgnoreCase)) { Best = RecentNames[n].ToUpper(); break; }
+				if (RecentNames[n].Len() > Cur.Len() && RecentNames[n].Len() >= Best.Len() && RecentNames[n].StartsWith(Cur, ESearchCase::IgnoreCase)) { Best = RecentNames[n].ToUpper(); break; }
 			}
 			if (Cur.Len() >= 3 && Cur.Len() < Best.Len() && Best.StartsWith(Cur, ESearchCase::IgnoreCase))
 			{
@@ -641,13 +775,31 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 			FLinearColor L;
 			switch (i)
 			{
-			case 1: case 3: L = FMath::Lerp(Col, FLinearColor::White, 0.3f); break;
+			case 1: L = FMath::Lerp(Col, FLinearColor::White, 0.3f); break;
+			case 2: case 3: case 4: L = FMath::Lerp(Col, FLinearColor::White, 0.7f); break;   // lid text: near-white core, coloured glow (readable on the tinted lid)
 			default: L = Col; break;
 			}
 			Want = L.ToFColor(true);
 			Glow = 1.6f + 0.3f * FMath::Sin(T * 6.f);
 		}
 		if (Tc->TextRenderColor != Want) Tc->SetTextRenderColor(Want);
+		if (UTextRenderComponent* H = Info.Halo.Get())
+		{
+			const bool bShowHalo = bFx && S.NeonGlow > 0.f && Tc->ShouldRender();
+			if (H->IsVisible() != bShowHalo) H->SetVisibility(bShowHalo);
+			if (bShowHalo)
+			{
+				const FText Tx = GetTextOf(Tc);
+				if (!GetTextOf(H).EqualTo(Tx)) H->SetText(Tx);
+				if (H->WorldSize != Tc->WorldSize) H->SetWorldSize(Tc->WorldSize);
+				FTransform Rt = Tc->GetRelativeTransform();
+				Rt.AddToTranslation(Rt.GetRotation().RotateVector(FVector(-0.06f, 0.f, 0.f)));
+				H->SetRelativeTransform(Rt);
+				const FColor HC = Col.ToFColor(true);
+				if (H->TextRenderColor != HC) H->SetTextRenderColor(HC);
+				if (Info.HaloMID) Info.HaloMID->SetScalarParameterValue(TEXT("Glow"), (1.0f + 0.15f * FMath::Sin(T * 6.f)) * FMath::Clamp(S.NeonGlow, 0.f, 4.f));
+			}
+		}
 		if (Info.Neon) Info.Neon->SetScalarParameterValue(TEXT("Glow"), Glow);
 		const FVector WantScale = Info.OrigScale * Pop;
 		if (!Tc->GetRelativeScale3D().Equals(WantScale, 1e-4)) Tc->SetRelativeScale3D(WantScale);
@@ -812,7 +964,7 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 	const FLeopardAlertSettings& S = Settings;
 	AActor* A = SignActor.Get();
 	if (!A) return;
-	const bool bActive = bAlertRunning || Now < PreviewUntil;
+	const bool bActive = (bAlertRunning && bAlertShown) || Now < PreviewUntil;
 	const FLinearColor Col = AlertColor();
 
 	// ---- instanced mesh for sparkles + confetti
@@ -932,12 +1084,22 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 	{
 		Env = 1.f - (Now - AlertEnd) / 0.6f;
 	}
+	// the case lid takes the alert colour (kept dark so its text stays readable) and the light comes from it
+	if (UMaterialInstanceDynamic* Lid = LidMID)
+	{
+		const FLinearColor Want = FMath::Lerp(LidOrig, Col * 0.12f, FMath::Clamp(Env, 0.f, 1.f));
+		FLinearColor Have;
+		Lid->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Color")), Have);
+		if (!Have.Equals(Want, 1e-3f)) Lid->SetVectorParameterValue(TEXT("Color"), Want);
+	}
 	Env *= FMath::Clamp(S.LightStrength, 0.f, 3.f);
+	FVector LightPos = Anchor + FVector(0.f, 22.f, 4.f);
+	if (Texts.Num() > 2 && Texts[2].Comp.IsValid()) LightPos = Texts[2].Comp->GetComponentLocation() + FVector(-2.f, 10.f, -3.f);   // lid centre, a little in front
 	if (MPC && (Env > 0.f || LastLight != 0.f))
 	{
-		const FLinearColor L = Col * (0.7f * Env);
+		const FLinearColor L = Col * (0.9f * Env);
 		UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("AlertLight"), FLinearColor(L.R, L.G, L.B, 0.f));
-		UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("AlertLightPos"), FLinearColor(Anchor.X, Anchor.Y + 22.f, Anchor.Z + 4.f, 42.f));
+		UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("AlertLightPos"), FLinearColor(LightPos.X, LightPos.Y, LightPos.Z, 80.f));
 		LastLight = Env;
 	}
 
@@ -945,7 +1107,7 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 	if (UCineCameraComponent* Cam = CamComp.Get())
 	{
 		FPostProcessSettings& PP = Cam->PostProcessSettings;
-		const bool bNeon = S.bTextFX && bAlertRunning && S.NeonGlow > 0.f;
+		const bool bNeon = S.bTextFX && bAlertRunning && bAlertShown && S.NeonGlow > 0.f;
 		PP.bOverride_BloomThreshold = true;
 		PP.BloomThreshold = bNeon ? 1.0f : -1.f;
 		PP.bOverride_BloomIntensity = true;
@@ -1123,13 +1285,15 @@ void ULeopardToolsSubsystem::PoseTick(float Now, float Dt)
 	P.Weight = FMath::FInterpTo(P.Weight, bIdle ? 1.f : 0.f, Dt, 3.f);
 	if (Now >= P.BehaviorEnd)
 	{
-		const bool bRest = GForceB == -1 || (GForceB == -2 && P.LastBehavior >= 0 && P.Rand.FRand() < 0.45f);
+		// after every move he rests a while (he said it moved all the time); GForceB is test-only
+		const bool bRest = GForceB == -1 || (GForceB == -2 && P.LastBehavior >= 0 && P.LastBehavior != 100);
 		P.TYaw = P.TTilt = P.TNod = P.TChest = P.TBrow = P.TEyeX = 0.f;
 		P.bNodding = false;
 		int32 B = -1;
 		if (!bRest)
 		{
 			do { B = P.Rand.RandRange(0, 8); } while (B == P.LastBehavior);
+			if (P.Rand.FRand() < 0.3f) B = 4;   // a few nods is the most common move
 			if (GForceB >= 0) B = GForceB;
 			switch (B)
 			{
@@ -1137,7 +1301,7 @@ void ULeopardToolsSubsystem::PoseTick(float Now, float Dt)
 			case 1: P.TYaw = -12.f; break;                         // look to screen right
 			case 2: P.TYaw = -16.f; P.TNod = -4.f; P.TBrow = 1.f; break;   // check on the Ghost
 			case 3: P.TTilt = (P.Rand.FRand() < 0.5f) ? 11.f : -11.f; P.TBrow = 0.5f; break;      // curious head tilt
-			case 4: P.bNodding = true; break;                                     // nod along
+			case 4: P.bNodding = true; P.NodPhase = Now; break;                   // a few nods
 			case 5: P.TNod = -9.f; P.TBrow = 1.f; break;                          // look up
 			case 6: P.TChest = -5.f; P.TNod = -6.f; break;                        // stretch back
 			case 7: P.TBrow = 1.f; break;                                         // eyebrows at chat
@@ -1145,13 +1309,15 @@ void ULeopardToolsSubsystem::PoseTick(float Now, float Dt)
 			}
 			P.LastBehavior = B;
 		}
-		P.BehaviorEnd = Now + (bRest ? P.Rand.FRandRange(1.5f, 3.5f) : P.Rand.FRandRange(1.8f, 3.8f));
+		P.BehaviorEnd = Now + (bRest ? P.Rand.FRandRange(5.f, 10.f) : P.Rand.FRandRange(1.8f, 3.f));
+		if (bRest) P.LastBehavior = 100;
 		if (B == 2) GhostHop();
 	}
 	const float K = 1.f - FMath::Exp(-Dt * 4.f);
 	P.Yaw += (P.TYaw - P.Yaw) * K;
 	P.Tilt += (P.TTilt - P.Tilt) * K;
-	P.Nod += ((P.bNodding ? 6.f * FMath::Sin(Now * 7.f) : P.TNod) - P.Nod) * K;
+	const float NodT = Now - P.NodPhase;   // 3 nods in ~1.9 s, then still
+	P.Nod += ((P.bNodding && NodT < 1.9f ? 7.f * FMath::Sin(NodT * 2.f * PI * 1.6f) : P.TNod) - P.Nod) * FMath::Min(1.f, (P.bNodding ? 4.f : 1.f) * K);
 	P.Chest += (P.TChest - P.Chest) * K;
 	P.Brow += (P.TBrow - P.Brow) * (1.f - FMath::Exp(-Dt * 8.f));
 	P.EyeX += (P.TEyeX - P.EyeX) * (1.f - FMath::Exp(-Dt * 10.f));

@@ -46,7 +46,8 @@ struct FLeopardAlertSettings
 	float LightStrength = 1.0f;  // coloured light from the sign onto the leopard and props
 	// changes 1 + 2: animation
 	bool bSmoothPoses = true;    // blend between sitting / sign / sax instead of snapping
-	bool bIdleVariety = true;    // head turns, glances, nods, blinks, brow raises while idle
+	bool bIdleVariety = true;    // now and then: a look, a few nods, a brow raise; mostly still
+	bool bEndWithSound = true;   // finish the alert when its sound ends (Artdeck holds every alert ~10-16 s)
 
 	// test alert inputs (also remembered)
 	FString TestName = TEXT("TestViewer");
@@ -179,7 +180,27 @@ private:
 		UMaterialInstanceDynamic* Neon = nullptr;   // kept alive by KeepAlive
 		float LimitLocal = 0.f;                     // max text width (local units) before shrinking; 0 = board decides
 		FTransform OrigRel;
+		TWeakObjectPtr<UTextRenderComponent> Halo;   // copy behind the text drawing the neon glow
+		UMaterialInstanceDynamic* HaloMID = nullptr;
 	};
+	// case lid takes the alert colour and is where the alert light comes from
+	TWeakObjectPtr<UStaticMeshComponent> CaseBody;
+	UMaterialInstanceDynamic* LidMID = nullptr;
+	FLinearColor LidOrig = FLinearColor(0.f, 0.06f, 0.148f);
+	// alert actually showed something (Artdeck swallows the single gifts that follow a gift bomb)
+	bool bAlertShown = false;
+	bool bNextFromQueue = false;
+	// end the alert with its sound: level of the app's own audio output (master submix)
+	UFUNCTION() void OnEnvelope(const TArray<float>& Envelope);
+	void SoundTick(float Now);
+	class USoundSubmix* GetMasterSubmix();
+	float SoundLevel = 0.f;
+	bool bEnvelopeOn = false, bHeardSound = false, bFastForward = false;
+	float QuietSince = -1.f, SoundStart = -1.f;
+	double FastStartReal = 0.0;
+	double LastEnvReal = 0.0, LevelChangedReal = 0.0;   // a frozen level (no change) also means silence
+	float PrevLevel = -1.f;    // the mixer stops sending levels when nothing plays: no update = silence
+	float HeardTotal = 0.f, LastSoundNow = 0.f;
 	UMaterialInterface* BoardMatIn = nullptr;   // kept alive by KeepAlive
 	UMaterialInterface* BoardMatDark = nullptr;
 
