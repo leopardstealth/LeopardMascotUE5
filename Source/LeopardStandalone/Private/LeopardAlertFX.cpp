@@ -85,7 +85,13 @@ struct FLeoPoseData
 	float DwellLastPos = -1.f;
 	FVector DwellLastEye = FVector::ZeroVector, DwellLastHead = FVector::ZeroVector;
 	float MicroYaw = 0.f, MicroTilt = 0.f, MicroNod = 0.f;   // small constant sway so he is never frozen
+	// head + face pose recorded from one pass of the loop (relative to Chest_M), replayed on the head's own clock
+	TArray<FName> HeadNames;
+	TArray<FTransform> HeadCache;   // [bin * HeadNames.Num() + k]
+	TArray<bool> HeadHave;
+	float HeadPos = -1.f, HeadW = 0.f;
 };
+static const float GHeadBin = 1.f / 60.f;
 static float GDwell = 2.2f;     // how much longer he holds a spot; 2.2 measures as twice (his ask Nov 30) since the
                                 // edges of each head turn stay at full speed
 static float GMicro = 1.f;      // micro-movement strength (degrees-ish)
@@ -1992,15 +1998,24 @@ void ULeopardToolsSubsystem::PoseTick(float Now, float Dt)
 		USkeletalMeshComponent* M = C.Comp.Get();
 		if (!M || !P.Rigs.IsValidIndex(C.Rig)) continue;
 		const bool bBase = P.Rigs[C.Rig].Main.IsValid() && P.Rigs[C.Rig].Main->GetName() == TEXT("Mascot_Leopard_Base");
-		float Dw = 1.f;
-		if (bBase && P.bDwellReady && GDwell > 1.f && M->GetAnimationMode() == EAnimationMode::AnimationSingleNode && P.DwellRate.Num() > 0 && P.DwellLen > 0.f)
+		// look-hold: only the head + face run on their own slower clock (HeadPos); the body (feet kicking, arms) keeps
+		// Artdeck's speed (his rule Nov 30)
+		if (C.bMain && bBase && M->GetAnimationMode() == EAnimationMode::AnimationSingleNode)
 		{
-			const float Pos = FMath::Fmod(FMath::Max(0.f, M->GetPosition()), P.DwellLen);
-			const float F = Pos / GDwellBin;
-			const int32 I0 = FMath::Clamp((int32)F, 0, P.DwellRate.Num() - 1), I1 = (I0 + 1) % P.DwellRate.Num();
-			Dw = FMath::Lerp(P.DwellRate[I0], P.DwellRate[I1], FMath::Frac(F));   // 1 = moves / eye flicks, lower = holds
+			const float BodyPos = M->GetPosition();
+			const bool bOn = P.bDwellReady && GDwell > 1.f && !bAlertRunning && M->IsVisible() && P.DwellLen > 0.f;
+			P.HeadW = FMath::FInterpTo(P.HeadW, bOn ? 1.f : 0.f, Dt, 3.f);
+			if (P.HeadW <= 0.001f || P.HeadPos < 0.f) P.HeadPos = BodyPos;
+			else
+			{
+				const float F = FMath::Fmod(FMath::Max(0.f, P.HeadPos), P.DwellLen) / GDwellBin;
+				const int32 I0 = FMath::Clamp((int32)F, 0, P.DwellRate.Num() - 1), I1 = (I0 + 1) % P.DwellRate.Num();
+				const float Dw = FMath::Lerp(P.DwellRate[I0], P.DwellRate[I1], FMath::Frac(F));   // 1 = moves / eye flicks, lower = holds
+				// fade to the body's clock speed while blending out, so nothing jumps
+				P.HeadPos = FMath::Fmod(P.HeadPos + Dt * Ts * FMath::Lerp(1.f, Dw, P.HeadW), P.DwellLen);
+			}
 		}
-		const float Want = (bBase && !bAlertRunning) ? Ts * Dw : 1.f;
+		const float Want = (bBase && !bAlertRunning) ? Ts : 1.f;
 		if (M->GlobalAnimRateScale != Want) M->GlobalAnimRateScale = Want;
 		// smooth playback: interpolate between Artdeck's keys (they were set to Step)
 		if (UAnimSingleNodeInstance* SI = M->GetSingleNodeInstance())
@@ -2176,6 +2191,43 @@ void ULeopardToolsSubsystem::OnBonesFinalized(TWeakObjectPtr<USkeletalMeshCompon
 				const int32 N = FMath::Max(1, FMath::CeilToInt(P.DwellLen / GDwellBin));
 				P.DwellSum.Init(0.f, N); P.DwellSumE.Init(0.f, N); P.DwellCnt.Init(0, N); P.DwellRate.Init(1.f, N);
 				P.DwellLastPos = -1.f;
+				// head + face bones: everything under Neck_M, plus the second face chain under "head"
+				P.HeadNames.Reset();
+				TSet<int32> Seen;
+				for (const TCHAR* Root : { TEXT("Neck_M"), TEXT("head") })
+				{
+					const int32* RI = D->Index.Find(FName(Root));
+					if (!RI) continue;
+					TArray<int32> St; St.Add(*RI);
+					while (St.Num())
+					{
+						const int32 B = St.Pop();
+						if (Seen.Contains(B)) continue;
+						Seen.Add(B);
+						P.HeadNames.Add(D->Names[B]);
+						if (D->Kids.IsValidIndex(B)) St.Append(D->Kids[B]);
+					}
+				}
+				const int32 NB = FMath::Max(1, FMath::CeilToInt(P.DwellLen / GHeadBin));
+				P.HeadCache.Init(FTransform::Identity, NB * P.HeadNames.Num());
+				P.HeadHave.Init(false, NB);
+				LogLine(FString::Printf(TEXT("Look hold: head clock moves %d bones"), P.HeadNames.Num()));
+			}
+			// record the head pose relative to the chest for this moment of the loop
+			if (const int32* CI = D->Index.Find(FName(TEXT("Chest_M"))))
+			{
+				const int32 K = P.HeadNames.Num();
+				const int32 NB = P.HeadHave.Num();
+				const int32 Hb = FMath::RoundToInt(Comp->GetPosition() / GHeadBin) % FMath::Max(1, NB);
+				if (K > 0 && NB > 0 && !P.HeadHave[Hb] && CS.IsValidIndex(*CI))
+				{
+					for (int32 k = 0; k < K; ++k)
+					{
+						const int32* BI = D->Index.Find(P.HeadNames[k]);
+						if (BI && CS.IsValidIndex(*BI)) P.HeadCache[Hb * K + k] = CS[*BI].GetRelativeTransform(CS[*CI]);
+					}
+					P.HeadHave[Hb] = true;
+				}
 			}
 			const float Pos = Comp->GetPosition();
 			const FVector Hd = CS[*HI].GetLocation();
@@ -2193,7 +2245,9 @@ void ULeopardToolsSubsystem::OnBonesFinalized(TWeakObjectPtr<USkeletalMeshCompon
 			P.DwellLastEye = E;
 			int32 Filled = 0;
 			for (int32 c : P.DwellCnt) Filled += c > 0 ? 1 : 0;
-			if (Filled >= P.DwellCnt.Num() - 1)
+			int32 HeadFilled = 0;
+			for (bool h : P.HeadHave) HeadFilled += h ? 1 : 0;
+			if (Filled >= P.DwellCnt.Num() - 1 && HeadFilled >= (int32)(P.HeadHave.Num() * 0.9f))
 			{
 				const int32 N = P.DwellSum.Num();
 				auto Smooth = [N](const TArray<float>& In, TArray<float>& Out, float& Mx)
@@ -2210,52 +2264,113 @@ void ULeopardToolsSubsystem::OnBonesFinalized(TWeakObjectPtr<USkeletalMeshCompon
 				for (int32 i = 0; i < N; ++i) if (P.DwellCnt[i]) { SH[i] = P.DwellSum[i] / P.DwellCnt[i]; SE[i] = P.DwellSumE[i] / P.DwellCnt[i]; }
 				TArray<float> BH, BE; float MxH, MxE;
 				Smooth(SH, BH, MxH); Smooth(SE, BE, MxE);
-				// head moving 0..1 (widened a little so a turn starts and lands at full speed), eye flick 0/1
-				TArray<float> Mh; Mh.Init(0.f, N);
-				for (int32 i = 0; i < N; ++i) Mh[i] = MxH > 0.f ? FMath::SmoothStep(0.22f * MxH, 0.42f * MxH, BH[i]) : 1.f;
-				TArray<float> W = Mh;
-				for (int32 i = 0; i < N; ++i) for (int32 k = -1; k <= 1; ++k) W[i] = FMath::Max(W[i], Mh[(i + k + N) % N] * (1.f - FMath::Abs(k) * 0.5f));
-				Mh = W;
+				// his rule Nov 30: a head turn must never start slow. Moving = clearly faster than the slow drift, then
+				// widened 0.1 s before / 0.15 s after so the whole turn (its start and its landing) runs at full speed.
+				// Eye flicks the same, 0.05 s each side. Speed changes only happen inside the still part of a hold.
+				TArray<bool> Mv; Mv.Init(false, N);
+				TArray<float> H3; H3.Init(0.f, N);
+				float Mx3 = 0.f;
+				for (int32 i = 0; i < N; ++i) { H3[i] = (SH[(i + N - 1) % N] + SH[i] + SH[(i + 1) % N]) / 3.f; Mx3 = FMath::Max(Mx3, H3[i]); }
+				// turns peak 3-5.5, his slow drift stays under ~1.35 (measured Nov 30): core = above 28% of the peak
+				for (int32 i = 0; i < N; ++i) if (H3[i] > 0.28f * Mx3) for (int32 k = -2; k <= 3; ++k) Mv[(i + k + N) % N] = true;
 				TArray<bool> Flick; Flick.Init(false, N);
-				for (int32 i = 0; i < N; ++i) Flick[i] = MxE > 0.f && BE[i] > 0.4f * MxE;
-				// each head hold (run of still slices): flicks at full speed, the rest at X so the hold takes GDwell x as long
+				for (int32 i = 0; i < N; ++i)
+				{
+					const float S3 = (SE[(i + N - 1) % N] + SE[i] + SE[(i + 1) % N]) / 3.f;
+					if (MxE > 0.f && S3 > 0.4f * MxE) for (int32 k = -1; k <= 1; ++k) Flick[(i + k + N) % N] = true;
+				}
+				// distance (in slices) to the nearest fast slice -> rate ramps 1 -> X over 4 slices inside a hold
+				TArray<int32> Dist; Dist.Init(1000, N);
+				for (int32 i = 0; i < N; ++i) if (Mv[i] || Flick[i]) Dist[i] = 0;
+				for (int32 pass = 0; pass < 2; ++pass)
+				{
+					for (int32 i = 0; i < 2 * N; ++i) { const int32 a = i % N, b = (i + N - 1) % N; Dist[a] = FMath::Min(Dist[a], Dist[b] + 1); }
+					for (int32 i = 2 * N; i > 0; --i) { const int32 a = i % N, b = (i + 1) % N; Dist[a] = FMath::Min(Dist[a], Dist[b] + 1); }
+				}
+				auto RateAt = [&](int32 i, float X) { return Dist[i] == 0 ? 1.f : FMath::Lerp(1.f, X, FMath::Min(1.f, Dist[i] / 3.f)); };
 				P.DwellRate.Init(1.f, N);
 				int32 Start = 0;
-				for (int32 i = 0; i < N; ++i) if (Mh[i] >= 0.5f) { Start = i; break; }
+				for (int32 i = 0; i < N; ++i) if (Mv[i]) { Start = i; break; }
 				int32 Holds = 0;
 				FString Xs;
 				for (int32 j = 0; j < N; )
 				{
-					const int32 i0 = (Start + j) % N;
-					if (Mh[i0] >= 0.5f) { ++j; continue; }
-					int32 Len = 0, Fl = 0;
-					while (j + Len < N && Mh[(Start + j + Len) % N] < 0.5f) { Fl += Flick[(Start + j + Len) % N] ? 1 : 0; ++Len; }
+					if (Mv[(Start + j) % N]) { ++j; continue; }
+					int32 Len = 0;
+					while (j + Len < N && !Mv[(Start + j + Len) % N]) ++Len;
 					const float H = Len * GDwellBin;
-					// find X so the hold (with its soft edges, see below) plays GDwell times as long
 					auto HoldTime = [&](float X)
 					{
 						float T = 0.f;
-						for (int32 k = 0; k < Len; ++k)
-						{
-							const int32 Ii = (Start + j + k) % N;
-							T += GDwellBin / FMath::Lerp(Flick[Ii] ? 1.f : X, 1.f, FMath::Clamp(Mh[Ii], 0.f, 1.f));
-						}
+						for (int32 k = 0; k < Len; ++k) T += GDwellBin / RateAt((Start + j + k) % N, X);
 						return T;
 					};
-					float Lo = 0.1f, Hi = 1.f;
+					float Lo = 0.08f, Hi = 1.f;
 					for (int32 it = 0; it < 30; ++it) { const float Mid = 0.5f * (Lo + Hi); if (HoldTime(Mid) > GDwell * H) Lo = Mid; else Hi = Mid; }
 					const float X = Hi;
-					for (int32 k = 0; k < Len; ++k) { const int32 Ii = (Start + j + k) % N; P.DwellRate[Ii] = Flick[Ii] ? 1.f : X; }
+					for (int32 k = 0; k < Len; ++k) { const int32 Ii = (Start + j + k) % N; P.DwellRate[Ii] = RateAt(Ii, X); }
 					Xs += FString::Printf(TEXT(" %.2fs@x%.2f"), H, X);
 					++Holds;
 					j += Len;
 				}
-				// soft edges between holds and moves
-				for (int32 i = 0; i < N; ++i) P.DwellRate[i] = FMath::Lerp(P.DwellRate[i], 1.f, FMath::Clamp(Mh[i], 0.f, 1.f));
+				TArray<float> Mh; Mh.Init(0.f, N);
+				for (int32 i = 0; i < N; ++i) Mh[i] = Mv[i] ? 1.f : 0.f;
+				// fill any head-pose gaps from the nearest recorded moment
+				{
+					const int32 NB = P.HeadHave.Num(), K = P.HeadNames.Num();
+					TArray<bool> Had = P.HeadHave;
+					for (int32 i = 0; i < NB; ++i)
+					{
+						if (Had[i]) continue;
+						for (int32 d = 1; d < NB; ++d)
+						{
+							const int32 s = Had[(i + d) % NB] ? (i + d) % NB : (Had[(i - d + NB) % NB] ? (i - d + NB) % NB : -1);
+							if (s < 0) continue;
+							for (int32 k = 0; k < K; ++k) P.HeadCache[i * K + k] = P.HeadCache[s * K + k];
+							break;
+						}
+						P.HeadHave[i] = true;
+					}
+				}
 				P.bDwellReady = true;
 				FString Map;
 				for (int32 i = 0; i < N; ++i) Map += Mh[i] >= 0.5f ? TEXT("#") : (Flick[i] ? TEXT("e") : TEXT("."));
 				LogLine(FString::Printf(TEXT("Look hold: idle loop %.2f s, %d head holds, hold x%.1f:%s  [%s]"), P.DwellLen, Holds, GDwell, *Xs, *Map));
+			}
+		}
+	}
+	// look-hold replay: head + face come from the recorded loop at the head's own (slower) clock; body untouched
+	if (P.bDwellReady && P.HeadW > 0.001f && P.HeadPos >= 0.f && P.HeadNames.Num() > 0 && P.HeadHave.Num() > 0
+		&& R.Main.IsValid() && R.Main->GetName() == TEXT("Mascot_Leopard_Base"))
+	{
+		const int32* CI = D->Index.Find(FName(TEXT("Chest_M")));
+		if (CI && CS.IsValidIndex(*CI))
+		{
+			const int32 NB = P.HeadHave.Num(), K = P.HeadNames.Num();
+			const float F = P.HeadPos / GHeadBin;
+			const int32 B0 = FMath::Clamp((int32)F, 0, NB - 1), B1 = (B0 + 1) % NB;
+			const float A = FMath::Frac(F);
+			const FTransform Chest = CS[*CI];
+			const float Hw = FMath::Clamp(P.HeadW, 0.f, 1.f);
+			for (int32 k = 0; k < K; ++k)
+			{
+				const int32* BI = D->Index.Find(P.HeadNames[k]);
+				if (!BI || !CS.IsValidIndex(*BI)) continue;
+				const FTransform& T0 = P.HeadCache[B0 * K + k];
+				const FTransform& T1 = P.HeadCache[B1 * K + k];
+				FTransform Rel;
+				Rel.SetLocation(FMath::Lerp(T0.GetLocation(), T1.GetLocation(), A));
+				Rel.SetRotation(FQuat::Slerp(T0.GetRotation(), T1.GetRotation(), A).GetNormalized());
+				Rel.SetScale3D(FMath::Lerp(T0.GetScale3D(), T1.GetScale3D(), A));
+				const FTransform Tgt = Rel * Chest;
+				FTransform& Cur = CS[*BI];
+				if (Hw >= 0.999f) Cur = Tgt;
+				else
+				{
+					Cur.SetLocation(FMath::Lerp(Cur.GetLocation(), Tgt.GetLocation(), Hw));
+					Cur.SetRotation(FQuat::Slerp(Cur.GetRotation(), Tgt.GetRotation(), Hw).GetNormalized());
+					Cur.SetScale3D(FMath::Lerp(Cur.GetScale3D(), Tgt.GetScale3D(), Hw));
+				}
 			}
 		}
 	}
@@ -2266,11 +2381,14 @@ void ULeopardToolsSubsystem::OnBonesFinalized(TWeakObjectPtr<USkeletalMeshCompon
 		const FVector H = (HI && CS.IsValidIndex(*HI)) ? CS[*HI].GetLocation() : FVector::ZeroVector;
 		const int32* CI = D->Index.Find(FName(TEXT("Chest_M")));
 		const FQuat Cq = (CI && CS.IsValidIndex(*CI)) ? CS[*CI].GetRotation() : FQuat::Identity;
-		TestWrite(FString::Printf(TEXT("{\"ev\":\"pose\",\"t\":%.4f,\"rig\":\"%s\",\"vis\":%d,\"h\":[%.4f,%.4f,%.4f],\"cq\":[%.5f,%.5f,%.5f,%.5f],\"stale\":%d,\"rate\":%.2f,\"mode\":%d,\"pos\":%.4f,\"uro\":%d,\"skip\":%d,\"ov\":[%.3f,%.3f,%.3f]}"),
+		const int32* FI = D->Index.Find(FName(TEXT("Ankle_L")));
+		if (!FI) FI = D->Index.Find(FName(TEXT("Toes_L")));
+		const FVector Ft = (FI && CS.IsValidIndex(*FI)) ? CS[*FI].GetLocation() : FVector::ZeroVector;
+		TestWrite(FString::Printf(TEXT("{\"ev\":\"pose\",\"t\":%.4f,\"rig\":\"%s\",\"vis\":%d,\"h\":[%.4f,%.4f,%.4f],\"cq\":[%.5f,%.5f,%.5f,%.5f],\"stale\":%d,\"rate\":%.2f,\"mode\":%d,\"pos\":%.4f,\"uro\":%d,\"skip\":%d,\"ov\":[%.3f,%.3f,%.3f],\"ft\":[%.4f,%.4f,%.4f],\"hp\":%.4f,\"hw\":%.3f}"),
 			Now, *P.Rigs[D->Rig].Main->GetName(), Comp->IsVisible() ? 1 : 0, H.X, H.Y, H.Z, Cq.X, Cq.Y, Cq.Z, Cq.W, bTraceStale ? 1 : 0, Comp->GlobalAnimRateScale,
 			(int32)Comp->GetAnimationMode(), Comp->GetAnimationMode() == EAnimationMode::AnimationSingleNode ? Comp->GetPosition() : -1.f,
 			Comp->bEnableUpdateRateOptimizations ? 1 : 0, Comp->AnimUpdateRateParams ? Comp->AnimUpdateRateParams->UpdateRate : -1,
-			(P.Yaw + P.MicroYaw) * P.Weight, (P.Tilt + P.MicroTilt) * P.Weight, (P.Nod + P.MicroNod) * P.Weight));
+			(P.Yaw + P.MicroYaw) * P.Weight, (P.Tilt + P.MicroTilt) * P.Weight, (P.Nod + P.MicroNod) * P.Weight, Ft.X, Ft.Y, Ft.Z, P.HeadPos, P.HeadW));
 	}
 
 	// 1) blend from the previous pose
