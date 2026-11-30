@@ -27,6 +27,12 @@
 #include "Sound/AudioSettings.h"
 #include "UObject/UObjectIterator.h"
 
+// confetti from the case + case growth (his ask Nov 30); test scripts tune them with "dbg <key> <value>"
+static float GConfettiSpan = 14.f;   // sax alerts: shots spread over this many seconds (their music is ~15.5 s)
+static float GCaseStep = 0.10f;      // sax alerts: the case grows this much per confetti shot
+static float GMouthZ = 0.28f;        // where the confetti leaves the case: share of the case's height from the floor
+static int32 GShotN = 80;            // confetti pieces per shot
+
 // ================================================================ pose data (changes 1 + 2)
 struct FLeoCompData
 {
@@ -460,6 +466,15 @@ void ULeopardToolsSubsystem::SoundTick(float Now)
 		AlertStart = Now;
 		GhostHop();
 		ConfettiAt = Now + 0.35f;
+		// his ask Nov 30: one shot per 5 gifted subs / per 500 bits (at least one), spread evenly over the alert
+		const bool bSax = SaxMesh.IsValid() && SaxMesh->IsVisible();
+		if (Current.Kind == 3 || Current.Kind == 4) ConfettiShots = FMath::Max(1, FMath::Max(1, Current.Count) / 5);
+		else if (Current.Kind == 5) ConfettiShots = FMath::Max(1, Current.Bits / 500);
+		else ConfettiShots = 1;
+		ConfettiDone = 0;
+		bConfettiSax = bSax;
+		ConfettiStep = (bSax ? GConfettiSpan : 5.f) / FMath::Max(1, ConfettiShots);
+		LogLine(FString::Printf(TEXT("Confetti: %d shot(s), every %.2f s, case grows %d"), ConfettiShots, ConfettiStep, bSax ? 1 : 0));
 	}
 
 	const double Real = FPlatformTime::Seconds();
@@ -864,7 +879,8 @@ void ULeopardToolsSubsystem::SetupSignAndTexts()
 
 // hand grip + glow tunables (test scripts can change them with "dbg <key> <value>")
 static float GGripT = 0.6f;      // grip point: wrist -> middle knuckle
-static float GGripZ = -0.9f;     // frame's bottom edge relative to the grip points (Nov 30: hands hold the sides, a bit up from the bottom)
+static float GGripZ = -0.35f;    // frame's bottom edge relative to the grip points (fingers wrap over it). His ask Nov 30 (2):
+                                 // hands on the BOTTOM corners; -0.9 (up the sides) pushed the sign down into his head
 static float GGripX = -0.55f;    // board face behind the fingers
 static float GGripPad = 1.4f;    // board reaches this far past each hand
 static float GCornerIn = -0.6f;  // grip point this far in from the frame's outer edge; his ask Nov 30: hands on the OUTSIDE edge
@@ -913,7 +929,7 @@ static void WordsDefaults()
 	D(TEXT("gifts"), TEXT("{count} GIFTED {t}SUBS"), TEXT(""), TEXT("{name}"), TEXT(""));
 	D(TEXT("cheer"), TEXT("{bits} BITS"), TEXT(""), TEXT("{name}"), TEXT(""));
 	D(TEXT("bigcheer"), TEXT(""), TEXT(""), TEXT("{name}"), TEXT("{bits} BITS"));
-	D(TEXT("bomb"), TEXT(""), TEXT(""), TEXT("{name}"), TEXT("{count} GIFT {t}SUBS"));
+	D(TEXT("bomb"), TEXT(""), TEXT(""), TEXT("{name}"), TEXT("{count} GIFTED {t}SUBS"));   // his ask Nov 30 (2): "5 GIFTED SUBS"
 	GAnonWord = TEXT("ANONYMOUS");
 }
 static void WordsMaybeReload(float Now, TFunctionRef<void(const FString&)> Log)
@@ -986,6 +1002,10 @@ void LeoSetDebug2(const FString& Key, float V)
 	if (Key == TEXT("fillmargin")) { GFillMargin = V; return; }
 	if (Key == TEXT("lidw")) { GLidW = V; return; }
 	if (Key == TEXT("lidgrow2")) { GLidGrow2 = V; return; }
+	if (Key == TEXT("confspan")) { GConfettiSpan = V; return; }
+	if (Key == TEXT("casestep")) { GCaseStep = V; return; }
+	if (Key == TEXT("mouthz")) { GMouthZ = V; return; }
+	if (Key == TEXT("shotn")) { GShotN = (int32)V; return; }
 	if (Key == TEXT("gript")) GGripT = V;
 	else if (Key == TEXT("gripz")) GGripZ = V;
 	else if (Key == TEXT("gripx")) GGripX = V;
@@ -1464,6 +1484,14 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 			const float Gap = 0.35f;
 			Total += Gap * (Lines.Num() - 1);
 			Zc /= Lines.Num();
+			if (bWords)
+			{
+				// his ask Nov 30: one line (the name) sits in the middle of the lid, not at the top -> centre on the
+				// middle of Artdeck's three-line block, whatever is showing
+				Zc = 0.f;
+				for (int32 i = 2; i < 5; ++i) Zc += FVector::DotProduct(Texts[i].OrigRel.GetLocation() - R0.GetLocation(), Up);
+				Zc /= 3.f;
+			}
 			float Top = Zc + 0.5f * Total;
 			for (int32 i : Lines)
 			{
@@ -1503,6 +1531,15 @@ FVector ULeopardToolsSubsystem::AlertAnchor() const
 	return SignActor.IsValid() ? SignActor->GetActorLocation() + FVector(0, 0, 45) : FVector(0, 0, 45);
 }
 
+// where confetti leaves the case: the middle of the open case, a little above its floor (follows the case's growth)
+FVector ULeopardToolsSubsystem::CaseMouth() const
+{
+	const UStaticMeshComponent* C = CaseBody.Get();
+	if (!C) return AlertAnchor();
+	const FBox B = C->Bounds.GetBox();
+	return FVector(B.GetCenter().X, B.GetCenter().Y + 0.15f * B.GetExtent().Y, B.Min.Z + GMouthZ * (B.Max.Z - B.Min.Z));
+}
+
 void ULeopardToolsSubsystem::PreviewFX()
 {
 	if (UWorld* World = GetWorld())
@@ -1510,6 +1547,7 @@ void ULeopardToolsSubsystem::PreviewFX()
 		const float Now = World->GetTimeSeconds();
 		PreviewUntil = Now + 3.f;
 		ConfettiAt = Now;
+		ConfettiShots = 1; ConfettiDone = 0; bConfettiSax = false;
 		AlertStart = Now;
 		GhostHop();
 		LastAction = TEXT("Previewing sparkles, confetti and light (no alert sent)");
@@ -1521,29 +1559,21 @@ void ULeopardToolsSubsystem::SpawnConfetti(const FVector& At, int32 N, const FLi
 	UWorld* World = GetWorld();
 	const float Now = World->GetTimeSeconds();
 	const FLinearColor Palette[] = { Main, Main, FLinearColor::White, FLinearColor(1.f, 0.8f, 0.1f), FLinearColor(Main.B, Main.R, Main.G) };
-	// a third bursts out of the sign's sides, the rest rains down through the whole picture.
-	// Camera sees about x -80..84 and z -19..73 at the leopard; 1 unit ~ 12 px at 1080p.
-	for (int32 i = 0; i < N && Particles.Num() < 500; ++i)
+	// his ask Nov 30: no rain from above; every piece shoots up out of the open case (At = the case's mouth).
+	// Camera sees about x -80..84 and z -19..73 at the leopard; 1 unit ~ 12 px at 1080p; +y = towards the camera.
+	const float HalfW = bCaseOrig ? FMath::Max(4.f, 0.4f * (CaseOrigMax.X - CaseOrigMin.X) * CaseScale) : 12.f;
+	for (int32 i = 0; i < N && Particles.Num() < 700; ++i)
 	{
 		FLeoParticle P;
-		const bool bBurst = (i % 3) == 0;
-		if (bBurst)
-		{
-			const float Side = (i % 2) ? 1.f : -1.f;
-			P.P = At + FVector(Side * FMath::FRandRange(12.f, 18.f), FMath::FRandRange(8.f, 20.f), FMath::FRandRange(-4.f, 8.f));
-			P.V = FVector(Side * FMath::FRandRange(25.f, 70.f), FMath::FRandRange(0.f, 20.f), FMath::FRandRange(20.f, 55.f));
-		}
-		else
-		{
-			P.P = FVector(FMath::FRandRange(-75.f, 80.f), FMath::FRandRange(5.f, 45.f), FMath::FRandRange(76.f, 115.f));
-			P.V = FVector(FMath::FRandRange(-6.f, 6.f), 0.f, FMath::FRandRange(-22.f, -12.f));
-		}
+		P.P = At + FVector(FMath::FRandRange(-HalfW, HalfW), FMath::FRandRange(-2.f, 3.f), FMath::FRandRange(-1.f, 2.f));
+		const float Out = (P.P.X - At.X) / HalfW;   // pieces near the ends fan out sideways
+		P.V = FVector(Out * FMath::FRandRange(15.f, 45.f) + FMath::FRandRange(-10.f, 10.f), FMath::FRandRange(2.f, 18.f), FMath::FRandRange(70.f, 125.f));
 		P.R = FRotator(FMath::FRandRange(0.f, 360.f), FMath::FRandRange(0.f, 360.f), FMath::FRandRange(0.f, 360.f));
 		P.RV = FRotator(FMath::FRandRange(-300.f, 300.f), FMath::FRandRange(-300.f, 300.f), FMath::FRandRange(-300.f, 300.f));
 		P.Size = FVector(0.1f, FMath::FRandRange(2.4f, 3.4f), FMath::FRandRange(1.4f, 2.0f));
 		P.C = Palette[FMath::RandRange(0, 4)];
 		P.Born = Now;
-		P.Life = bBurst ? FMath::FRandRange(3.f, 4.f) : FMath::FRandRange(6.f, 8.f);
+		P.Life = FMath::FRandRange(3.2f, 4.5f);
 		P.Phase = FMath::FRandRange(0.f, 6.28f);
 		P.Glow = 1.1f;
 		P.bSparkle = false;
@@ -1583,17 +1613,50 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 	}
 
 	const FVector Anchor = AlertAnchor();
+	// the case: remember how Artdeck placed it (world), so it can grow from its floor-side corner and go back
+	UStaticMeshComponent* CaseC = CaseBody.Get();
+	if (CaseC && !bCaseOrig)
+	{
+		bCaseOrig = true;
+		CaseOrigXf = CaseC->GetComponentTransform();
+		CaseOrigMin = CaseC->Bounds.GetBox().Min;
+		CaseOrigMax = CaseC->Bounds.GetBox().Max;
+		LogLine(FString::Printf(TEXT("Case: at %s, box %s .. %s"), *CaseOrigXf.GetLocation().ToString(), *CaseOrigMin.ToString(), *CaseOrigMax.ToString()));
+	}
+	// confetti shots: the first 0.35 s after the alert shows, the rest evenly spread (his ask Nov 30)
+	const bool bShotsLive = (bAlertRunning && bAlertShown) || Now < PreviewUntil;
 	if (ConfettiAt > 0.f && Now >= ConfettiAt)
 	{
-		ConfettiAt = -1.f;
-		if (S.bConfetti && FxISM.IsValid())
+		if (!bShotsLive || ConfettiDone >= FMath::Max(1, ConfettiShots)) ConfettiAt = -1.f;
+		else
 		{
-			int32 N = 90;
-			if (Current.Kind == 1 || Current.Kind == 2) N = Current.Tier >= 3 ? 170 : (Current.Tier == 2 ? 130 : 90);
-			if (Current.Kind == 4) N = FMath::Clamp(60 + Current.Count * 6, 80, 240);
-			if (Current.Kind == 5) N = FMath::Clamp(50 + Current.Bits / 40, 60, 240);
-			SpawnConfetti(Anchor, N, Col);
+			++ConfettiDone;
+			ConfettiAt = ConfettiDone < ConfettiShots ? ConfettiAt + ConfettiStep : -1.f;
+			if (S.bConfetti && FxISM.IsValid())
+			{
+				int32 N = GShotN;
+				if (Current.Kind == 1 || Current.Kind == 2) N = Current.Tier >= 3 ? GShotN * 2 : (Current.Tier == 2 ? GShotN * 3 / 2 : GShotN);
+				SpawnConfetti(CaseMouth(), N, Col);
+			}
+			if (bConfettiSax && CaseC) CaseScaleTarget = 1.f + GCaseStep * ConfettiDone;
+			if (bTest) TestWrite(FString::Printf(TEXT("{\"ev\":\"confetti\",\"t\":%.3f,\"shot\":%d,\"of\":%d,\"case\":%.2f}"), Now, ConfettiDone, ConfettiShots, CaseScaleTarget));
 		}
+	}
+	// case growth: pops up 10% per shot during a sax alert, eases back once the alert is over
+	if (!(bAlertRunning && bAlertShown && bConfettiSax)) CaseScaleTarget = 1.f;
+	if (CaseC && bCaseOrig)
+	{
+		const float Speed = CaseScaleTarget > CaseScale ? 6.f : 2.5f;
+		CaseScale = FMath::FInterpTo(CaseScale, CaseScaleTarget, Dt, Speed);
+		if (FMath::Abs(CaseScale - CaseScaleTarget) < 1e-3f) CaseScale = CaseScaleTarget;
+		const float Sc = CaseScale;
+		const FVector O = CaseOrigXf.GetLocation();
+		// keep the floor (min Z) and the side nearest him (min X) where they are: it grows up and away from him
+		FVector Loc = O;
+		Loc.X = O.X + (1.f - Sc) * (CaseOrigMin.X - O.X);
+		Loc.Z = O.Z + (1.f - Sc) * (CaseOrigMin.Z - O.Z);
+		const FTransform Want(CaseOrigXf.GetRotation(), Loc, CaseOrigXf.GetScale3D() * Sc);
+		if (!CaseC->GetComponentTransform().Equals(Want, 1e-3f)) CaseC->SetWorldTransform(Want);
 	}
 	if (bActive && S.bSparkles && FxISM.IsValid() && Now >= NextSparkle)
 	{

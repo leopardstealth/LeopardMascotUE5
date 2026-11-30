@@ -290,6 +290,16 @@ private:
 	float NextSparkle = 0.f;
 	int32 LastInstanceCount = -1;
 	float ConfettiAt = -1.f;
+	// his ask Nov 30: confetti only shoots out of the case; 1 shot per 5 gifted subs / per 500 bits (at least 1), spread
+	// evenly over the alert; on sax alerts the case grows 10% with every shot
+	int32 ConfettiShots = 0, ConfettiDone = 0;
+	float ConfettiStep = 1.f;
+	bool bConfettiSax = false;
+	float CaseScale = 1.f, CaseScaleTarget = 1.f;
+	bool bCaseOrig = false;
+	FTransform CaseOrigXf;
+	FVector CaseOrigMin = FVector::ZeroVector, CaseOrigMax = FVector::ZeroVector;
+	FVector CaseMouth() const;
 	float PreviewUntil = -100.f;
 	float SignShownAt = -100.f;
 	bool bSignWasShown = false;
