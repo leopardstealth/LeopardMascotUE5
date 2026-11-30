@@ -32,6 +32,7 @@ static float GConfettiSpan = 14.f;   // sax alerts: shots spread over this many 
 static float GCaseStep = 0.10f;      // sax alerts: the case grows this much per confetti shot
 static float GMouthZ = 0.28f;        // where the confetti leaves the case: share of the case's height from the floor
 static int32 GShotN = 80;            // confetti pieces per shot
+static float GCaseEdge = 2.f;        // gap kept between the growing case and the edge of the picture
 
 // ================================================================ pose data (changes 1 + 2)
 struct FLeoCompData
@@ -1006,6 +1007,7 @@ void LeoSetDebug2(const FString& Key, float V)
 	if (Key == TEXT("casestep")) { GCaseStep = V; return; }
 	if (Key == TEXT("mouthz")) { GMouthZ = V; return; }
 	if (Key == TEXT("shotn")) { GShotN = (int32)V; return; }
+	if (Key == TEXT("caseedge")) { GCaseEdge = V; return; }
 	if (Key == TEXT("gript")) GGripT = V;
 	else if (Key == TEXT("gripz")) GGripZ = V;
 	else if (Key == TEXT("gripx")) GGripX = V;
@@ -1651,10 +1653,33 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 		if (FMath::Abs(CaseScale - CaseScaleTarget) < 1e-3f) CaseScale = CaseScaleTarget;
 		const float Sc = CaseScale;
 		const FVector O = CaseOrigXf.GetLocation();
-		// keep the floor (min Z) and the side nearest him (min X) where they are: it grows up and away from him
+		// the floor (min Z) stays put: it grows upward. Sideways (his ask Nov 30, 3): both sides stay in the camera's view as
+		// long as possible - the left side stays until the right side reaches the frame's edge, then the case slides left;
+		// only once it's wider than the whole view is it centred (and runs off both sides equally)
 		FVector Loc = O;
-		Loc.X = O.X + (1.f - Sc) * (CaseOrigMin.X - O.X);
 		Loc.Z = O.Z + (1.f - Sc) * (CaseOrigMin.Z - O.Z);
+		float Left = CaseOrigMin.X;
+		const float W = Sc * (CaseOrigMax.X - CaseOrigMin.X);
+		if (const UCineCameraComponent* Cam = CamComp.Get())
+		{
+			// view edges along world X at the case's front face (the nearest part looks widest)
+			const FVector CL = Cam->GetComponentLocation();
+			const FVector Fw = Cam->GetForwardVector();
+			const FVector Cc = 0.5f * (CaseOrigMin + CaseOrigMax);
+			const float FrontY = Cc.Y + Sc * 0.5f * (CaseOrigMax.Y - CaseOrigMin.Y) * FMath::Sign(-Fw.Y);
+			const float D = FMath::Max(1.f, FVector::DotProduct(FVector(Cc.X, FrontY, Cc.Z) - CL, Fw));
+			const float Half = D * FMath::Tan(FMath::DegreesToRadians(0.5f * Cam->FieldOfView)) - GCaseEdge;
+			const float VL = CL.X - Half, VR = CL.X + Half;
+			if (Left + W > VR) Left = VR - W;
+			if (Left < VL) Left = 0.5f * (VL + VR) - 0.5f * W;
+			static float LoggedSc = -1.f;
+			if (FMath::Abs(Sc - CaseScaleTarget) < 1e-3f && Sc != LoggedSc && Sc > 1.f)
+			{
+				LoggedSc = Sc;
+				LogLine(FString::Printf(TEXT("Case x%.2f: view %.1f..%.1f at depth %.1f, case %.1f..%.1f"), Sc, VL, VR, D, Left, Left + W));
+			}
+		}
+		Loc.X = Left - Sc * (CaseOrigMin.X - O.X);
 		const FTransform Want(CaseOrigXf.GetRotation(), Loc, CaseOrigXf.GetScale3D() * Sc);
 		if (!CaseC->GetComponentTransform().Equals(Want, 1e-3f)) CaseC->SetWorldTransform(Want);
 	}
