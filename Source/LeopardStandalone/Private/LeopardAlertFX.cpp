@@ -75,7 +75,21 @@ struct FLeoPoseData
 	bool bDoubleBlink = false;
 	float NodPhase = 0.f;
 	FRandomStream Rand{ 2026 };
+	// look-hold (his ask Nov 30): Artdeck's idle loop is measured once (eye speed per slice of the loop); the still
+	// stretches between head moves then play slower so he looks at each spot longer, the moves keep their speed
+	TWeakObjectPtr<UObject> DwellSeq;
+	float DwellLen = 0.f;
+	TArray<float> DwellSum, DwellSumE, DwellRate;
+	TArray<int32> DwellCnt;
+	bool bDwellReady = false;
+	float DwellLastPos = -1.f;
+	FVector DwellLastEye = FVector::ZeroVector, DwellLastHead = FVector::ZeroVector;
+	float MicroYaw = 0.f, MicroTilt = 0.f, MicroNod = 0.f;   // small constant sway so he is never frozen
 };
+static float GDwell = 2.2f;     // how much longer he holds a spot; 2.2 measures as twice (his ask Nov 30) since the
+                                // edges of each head turn stay at full speed
+static float GMicro = 1.f;      // micro-movement strength (degrees-ish)
+static const float GDwellBin = 0.05f;
 
 static const float GTransDur = 0.45f;
 
@@ -93,6 +107,8 @@ void LeoSetDebug(const FString& Key, float V)
 	else if (Key == TEXT("face2")) GDbgFace2 = V != 0.f;
 	else if (Key == TEXT("stale")) GDbgStale = V != 0.f;
 	else if (Key == TEXT("pivot")) GDbgPivot = (int32)V;
+	else if (Key == TEXT("dwell")) GDwell = FMath::Max(1.f, V);
+	else if (Key == TEXT("micro")) GMicro = FMath::Max(0.f, V);
 }
 
 // ================================================================ helpers
@@ -1976,7 +1992,15 @@ void ULeopardToolsSubsystem::PoseTick(float Now, float Dt)
 		USkeletalMeshComponent* M = C.Comp.Get();
 		if (!M || !P.Rigs.IsValidIndex(C.Rig)) continue;
 		const bool bBase = P.Rigs[C.Rig].Main.IsValid() && P.Rigs[C.Rig].Main->GetName() == TEXT("Mascot_Leopard_Base");
-		const float Want = (bBase && !bAlertRunning) ? Ts : 1.f;
+		float Dw = 1.f;
+		if (bBase && P.bDwellReady && GDwell > 1.f && M->GetAnimationMode() == EAnimationMode::AnimationSingleNode && P.DwellRate.Num() > 0 && P.DwellLen > 0.f)
+		{
+			const float Pos = FMath::Fmod(FMath::Max(0.f, M->GetPosition()), P.DwellLen);
+			const float F = Pos / GDwellBin;
+			const int32 I0 = FMath::Clamp((int32)F, 0, P.DwellRate.Num() - 1), I1 = (I0 + 1) % P.DwellRate.Num();
+			Dw = FMath::Lerp(P.DwellRate[I0], P.DwellRate[I1], FMath::Frac(F));   // 1 = moves / eye flicks, lower = holds
+		}
+		const float Want = (bBase && !bAlertRunning) ? Ts * Dw : 1.f;
 		if (M->GlobalAnimRateScale != Want) M->GlobalAnimRateScale = Want;
 		// smooth playback: interpolate between Artdeck's keys (they were set to Step)
 		if (UAnimSingleNodeInstance* SI = M->GetSingleNodeInstance())
@@ -2027,7 +2051,8 @@ void ULeopardToolsSubsystem::PoseTick(float Now, float Dt)
 			}
 			P.LastBehavior = B;
 		}
-		P.BehaviorEnd = Now + (bRest ? P.Rand.FRandRange(5.f, 10.f) : P.Rand.FRandRange(1.8f, 3.f)) / Ts;
+		// his ask Nov 30: hold each spot twice as long (GDwell) -> our own looks hold and rest longer too
+		P.BehaviorEnd = Now + (bRest ? P.Rand.FRandRange(5.f, 10.f) * GDwell : P.Rand.FRandRange(1.8f, 3.f) * FMath::Max(1.f, GDwell * 0.75f)) / Ts;
 		if (bRest) P.LastBehavior = 100;
 		if (B == 2) GhostHop();
 	}
@@ -2039,6 +2064,13 @@ void ULeopardToolsSubsystem::PoseTick(float Now, float Dt)
 	P.Chest += (P.TChest - P.Chest) * K;
 	P.Brow += (P.TBrow - P.Brow) * (1.f - FMath::Exp(-Dt * 8.f));
 	P.EyeX += (P.TEyeX - P.EyeX) * (1.f - FMath::Exp(-Dt * 10.f));
+	// micro-movements: slow, uneven sway (a few sines that never line up) so a held look never freezes
+	{
+		const float t = Now;
+		P.MicroYaw = GMicro * (0.9f * FMath::Sin(t * 0.41f + 0.3f) + 0.5f * FMath::Sin(t * 1.07f + 2.1f) + 0.25f * FMath::Sin(t * 2.3f));
+		P.MicroTilt = GMicro * (0.6f * FMath::Sin(t * 0.53f + 1.7f) + 0.3f * FMath::Sin(t * 1.31f + 0.4f));
+		P.MicroNod = GMicro * (0.6f * FMath::Sin(t * 0.37f + 4.0f) + 0.35f * FMath::Sin(t * 0.97f + 1.2f) + 0.2f * FMath::Sin(t * 2.7f + 0.8f));
+	}
 	// blinks (also during alerts)
 	if (Now >= P.NextBlink)
 	{
@@ -2125,6 +2157,108 @@ void ULeopardToolsSubsystem::OnBonesFinalized(TWeakObjectPtr<USkeletalMeshCompon
 		bTraceStale = bStale;
 	}
 	D->LastIn = CS;
+	// look-hold profile (his ask Nov 30): per slice of Artdeck's idle loop, how fast the head moves and how fast the eyes
+	// move inside the head (raw animation). Head turns and eye flicks keep their speed; the rest of each head hold
+	// plays slower so the whole hold lasts GDwell times as long.
+	if (D->bMain && !P.bDwellReady && R.Main.IsValid() && R.Main->GetName() == TEXT("Mascot_Leopard_Base")
+		&& Comp->GetAnimationMode() == EAnimationMode::AnimationSingleNode && !bTraceStale)
+	{
+		UAnimSingleNodeInstance* SI = Comp->GetSingleNodeInstance();
+		UAnimSequenceBase* Seq = SI ? Cast<UAnimSequenceBase>(SI->GetAnimationAsset()) : nullptr;
+		const int32* EI = D->Index.Find(FName(TEXT("Eye_L_black_jnt")));
+		const int32* HI = D->Index.Find(FName(TEXT("Head_M")));
+		if (Seq && EI && HI && CS.IsValidIndex(*EI) && CS.IsValidIndex(*HI))
+		{
+			if (P.DwellSeq.Get() != Seq)
+			{
+				P.DwellSeq = Seq;
+				P.DwellLen = Seq->GetPlayLength();
+				const int32 N = FMath::Max(1, FMath::CeilToInt(P.DwellLen / GDwellBin));
+				P.DwellSum.Init(0.f, N); P.DwellSumE.Init(0.f, N); P.DwellCnt.Init(0, N); P.DwellRate.Init(1.f, N);
+				P.DwellLastPos = -1.f;
+			}
+			const float Pos = Comp->GetPosition();
+			const FVector Hd = CS[*HI].GetLocation();
+			const FVector E = CS[*EI].GetRelativeTransform(CS[*HI]).GetLocation();   // eye inside the head
+			const float Dp = Pos - P.DwellLastPos;
+			if (P.DwellLastPos >= 0.f && Dp > 1e-4f && Dp < 0.2f)
+			{
+				const int32 Bi = FMath::Clamp((int32)(P.DwellLastPos / GDwellBin), 0, P.DwellSum.Num() - 1);
+				P.DwellSum[Bi] += (float)FVector::Dist(Hd, P.DwellLastHead) / Dp;
+				P.DwellSumE[Bi] += (float)FVector::Dist(E, P.DwellLastEye) / Dp;
+				P.DwellCnt[Bi]++;
+			}
+			P.DwellLastPos = Pos;
+			P.DwellLastHead = Hd;
+			P.DwellLastEye = E;
+			int32 Filled = 0;
+			for (int32 c : P.DwellCnt) Filled += c > 0 ? 1 : 0;
+			if (Filled >= P.DwellCnt.Num() - 1)
+			{
+				const int32 N = P.DwellSum.Num();
+				auto Smooth = [N](const TArray<float>& In, TArray<float>& Out, float& Mx)
+				{
+					Out.Init(0.f, N); Mx = 0.f;
+					for (int32 i = 0; i < N; ++i)
+					{
+						float Acc = 0.f;
+						for (int32 k = -2; k <= 2; ++k) Acc += In[(i + k + N) % N];
+						Out[i] = Acc / 5.f; Mx = FMath::Max(Mx, Out[i]);
+					}
+				};
+				TArray<float> SH, SE; SH.Init(0.f, N); SE.Init(0.f, N);
+				for (int32 i = 0; i < N; ++i) if (P.DwellCnt[i]) { SH[i] = P.DwellSum[i] / P.DwellCnt[i]; SE[i] = P.DwellSumE[i] / P.DwellCnt[i]; }
+				TArray<float> BH, BE; float MxH, MxE;
+				Smooth(SH, BH, MxH); Smooth(SE, BE, MxE);
+				// head moving 0..1 (widened a little so a turn starts and lands at full speed), eye flick 0/1
+				TArray<float> Mh; Mh.Init(0.f, N);
+				for (int32 i = 0; i < N; ++i) Mh[i] = MxH > 0.f ? FMath::SmoothStep(0.22f * MxH, 0.42f * MxH, BH[i]) : 1.f;
+				TArray<float> W = Mh;
+				for (int32 i = 0; i < N; ++i) for (int32 k = -1; k <= 1; ++k) W[i] = FMath::Max(W[i], Mh[(i + k + N) % N] * (1.f - FMath::Abs(k) * 0.5f));
+				Mh = W;
+				TArray<bool> Flick; Flick.Init(false, N);
+				for (int32 i = 0; i < N; ++i) Flick[i] = MxE > 0.f && BE[i] > 0.4f * MxE;
+				// each head hold (run of still slices): flicks at full speed, the rest at X so the hold takes GDwell x as long
+				P.DwellRate.Init(1.f, N);
+				int32 Start = 0;
+				for (int32 i = 0; i < N; ++i) if (Mh[i] >= 0.5f) { Start = i; break; }
+				int32 Holds = 0;
+				FString Xs;
+				for (int32 j = 0; j < N; )
+				{
+					const int32 i0 = (Start + j) % N;
+					if (Mh[i0] >= 0.5f) { ++j; continue; }
+					int32 Len = 0, Fl = 0;
+					while (j + Len < N && Mh[(Start + j + Len) % N] < 0.5f) { Fl += Flick[(Start + j + Len) % N] ? 1 : 0; ++Len; }
+					const float H = Len * GDwellBin;
+					// find X so the hold (with its soft edges, see below) plays GDwell times as long
+					auto HoldTime = [&](float X)
+					{
+						float T = 0.f;
+						for (int32 k = 0; k < Len; ++k)
+						{
+							const int32 Ii = (Start + j + k) % N;
+							T += GDwellBin / FMath::Lerp(Flick[Ii] ? 1.f : X, 1.f, FMath::Clamp(Mh[Ii], 0.f, 1.f));
+						}
+						return T;
+					};
+					float Lo = 0.1f, Hi = 1.f;
+					for (int32 it = 0; it < 30; ++it) { const float Mid = 0.5f * (Lo + Hi); if (HoldTime(Mid) > GDwell * H) Lo = Mid; else Hi = Mid; }
+					const float X = Hi;
+					for (int32 k = 0; k < Len; ++k) { const int32 Ii = (Start + j + k) % N; P.DwellRate[Ii] = Flick[Ii] ? 1.f : X; }
+					Xs += FString::Printf(TEXT(" %.2fs@x%.2f"), H, X);
+					++Holds;
+					j += Len;
+				}
+				// soft edges between holds and moves
+				for (int32 i = 0; i < N; ++i) P.DwellRate[i] = FMath::Lerp(P.DwellRate[i], 1.f, FMath::Clamp(Mh[i], 0.f, 1.f));
+				P.bDwellReady = true;
+				FString Map;
+				for (int32 i = 0; i < N; ++i) Map += Mh[i] >= 0.5f ? TEXT("#") : (Flick[i] ? TEXT("e") : TEXT("."));
+				LogLine(FString::Printf(TEXT("Look hold: idle loop %.2f s, %d head holds, hold x%.1f:%s  [%s]"), P.DwellLen, Holds, GDwell, *Xs, *Map));
+			}
+		}
+	}
 	if (GTrace && TestFile && D->bMain)
 	{
 		// test only: raw animation pose per frame (find steps / held frames in Artdeck's animation)
@@ -2132,10 +2266,11 @@ void ULeopardToolsSubsystem::OnBonesFinalized(TWeakObjectPtr<USkeletalMeshCompon
 		const FVector H = (HI && CS.IsValidIndex(*HI)) ? CS[*HI].GetLocation() : FVector::ZeroVector;
 		const int32* CI = D->Index.Find(FName(TEXT("Chest_M")));
 		const FQuat Cq = (CI && CS.IsValidIndex(*CI)) ? CS[*CI].GetRotation() : FQuat::Identity;
-		TestWrite(FString::Printf(TEXT("{\"ev\":\"pose\",\"t\":%.4f,\"rig\":\"%s\",\"vis\":%d,\"h\":[%.4f,%.4f,%.4f],\"cq\":[%.5f,%.5f,%.5f,%.5f],\"stale\":%d,\"rate\":%.2f,\"mode\":%d,\"pos\":%.4f,\"uro\":%d,\"skip\":%d}"),
+		TestWrite(FString::Printf(TEXT("{\"ev\":\"pose\",\"t\":%.4f,\"rig\":\"%s\",\"vis\":%d,\"h\":[%.4f,%.4f,%.4f],\"cq\":[%.5f,%.5f,%.5f,%.5f],\"stale\":%d,\"rate\":%.2f,\"mode\":%d,\"pos\":%.4f,\"uro\":%d,\"skip\":%d,\"ov\":[%.3f,%.3f,%.3f]}"),
 			Now, *P.Rigs[D->Rig].Main->GetName(), Comp->IsVisible() ? 1 : 0, H.X, H.Y, H.Z, Cq.X, Cq.Y, Cq.Z, Cq.W, bTraceStale ? 1 : 0, Comp->GlobalAnimRateScale,
 			(int32)Comp->GetAnimationMode(), Comp->GetAnimationMode() == EAnimationMode::AnimationSingleNode ? Comp->GetPosition() : -1.f,
-			Comp->bEnableUpdateRateOptimizations ? 1 : 0, Comp->AnimUpdateRateParams ? Comp->AnimUpdateRateParams->UpdateRate : -1));
+			Comp->bEnableUpdateRateOptimizations ? 1 : 0, Comp->AnimUpdateRateParams ? Comp->AnimUpdateRateParams->UpdateRate : -1,
+			(P.Yaw + P.MicroYaw) * P.Weight, (P.Tilt + P.MicroTilt) * P.Weight, (P.Nod + P.MicroNod) * P.Weight));
 	}
 
 	// 1) blend from the previous pose
@@ -2178,20 +2313,20 @@ void ULeopardToolsSubsystem::OnBonesFinalized(TWeakObjectPtr<USkeletalMeshCompon
 			{
 				const FVector Pv = CS[PB].GetLocation();
 				const float Amt = GDbgPivot == 2 ? 0.8f : 1.f;
-				RotateSubtree(CS, D->Kids, PB, Q(P.Tilt * Amt * Wt, P.Yaw * Amt * Wt, P.Nod * Amt * Wt), &Pv);
+				RotateSubtree(CS, D->Kids, PB, Q((P.Tilt + P.MicroTilt) * Amt * Wt, (P.Yaw + P.MicroYaw) * Amt * Wt, (P.Nod + P.MicroNod) * Amt * Wt), &Pv);
 			}
 		}
 		if (GDbgPivot == 0 && GDbgRot && CS.IsValidIndex(NeckB))
 		{
 			const FVector Pv = CS[NeckB].GetLocation();
-			const FQuat Rq = Q(P.Tilt * 0.4f * Wt, P.Yaw * 0.4f * Wt, P.Nod * 0.4f * Wt);
+			const FQuat Rq = Q((P.Tilt + P.MicroTilt) * 0.4f * Wt, (P.Yaw + P.MicroYaw) * 0.4f * Wt, (P.Nod + P.MicroNod) * 0.4f * Wt);
 			RotateSubtree(CS, D->Kids, NeckB, Rq, &Pv);
 			if (GDbgFace2 && CS.IsValidIndex(Face2)) RotateSubtree(CS, D->Kids, Face2, Rq, &Pv);
 		}
 		if (GDbgPivot == 0 && GDbgRot && CS.IsValidIndex(HeadB))
 		{
 			const FVector Pv = CS[HeadB].GetLocation();
-			const FQuat Rq = Q(P.Tilt * 0.6f * Wt, P.Yaw * 0.6f * Wt, P.Nod * 0.6f * Wt);
+			const FQuat Rq = Q((P.Tilt + P.MicroTilt) * 0.6f * Wt, (P.Yaw + P.MicroYaw) * 0.6f * Wt, (P.Nod + P.MicroNod) * 0.6f * Wt);
 			RotateSubtree(CS, D->Kids, HeadB, Rq, &Pv);
 			if (GDbgFace2 && CS.IsValidIndex(Face2)) RotateSubtree(CS, D->Kids, Face2, Rq, &Pv);
 		}
