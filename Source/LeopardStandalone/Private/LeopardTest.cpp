@@ -237,6 +237,8 @@ bool ULeopardToolsSubsystem::TestRunStep(const FString& Line, float Now)
 	if (Cmd == TEXT("hop")) { GhostHop(); return true; }
 	if (Cmd == TEXT("dbg") && W.Num() >= 3) { LeoSetDebug(W[1].ToLower(), F(2, 0.f)); return true; }
 	if (Cmd == TEXT("behave")) { LeoSetDebug(TEXT("behave"), F(1, -2.f)); return true; }
+	if (Cmd == TEXT("fps")) { if (GEngine) GEngine->FixedFrameRate = FMath::Clamp(F(1, 30.f), 10.f, 120.f); return true; }
+	if (Cmd == TEXT("idlespeed")) { Settings.IdleSpeed = FMath::Clamp(F(1, 0.6f), 0.3f, 1.f); return true; }
 	if (Cmd == TEXT("every")) { TestEvery = FMath::Max(1, I(1, 3)); return true; }
 	if (Cmd == TEXT("shot")) { TestCapture(Now, true, W.IsValidIndex(1) ? W[1] : TEXT("shot")); return true; }
 	if (Cmd == TEXT("event")) { if (W.IsValidIndex(1)) CallNoArgEvent(*W[1]); return true; }

@@ -219,6 +219,13 @@ private:
 	FVector SignIKTarget[2];         // world grip targets: the board's bottom corners
 	float SignIKWeight = 0.f;
 	float SignIKMiss[2] = { 0.f, 0.f };   // how far each hand fell short (out of reach), for the log
+	// his ask Nov 29 (2): sign no wider than his arms reach; longer names shrink instead
+	FVector SignReachC[2];           // world: shoulder + (grip - wrist) from Artdeck's pose = centre of the grip's reach sphere
+	float SignReachL[2] = { 0.f, 0.f };   // world: upper + lower arm length
+	bool bHaveReach = false;
+	float SignIKDbg[4] = { 0.f, 0.f, 0.f, 0.f };   // log: IK target distance / arm length per side (world)
+	float SignWidthLatched = -1.f;   // narrowest arm-reach width seen this alert (the sign never goes wider)
+	TSet<FName> AnimInterpLogged;      // animations already switched to smooth (logged once each)
 	FTransform SignHideXf() const;
 	void SignFlightTick(float Now);
 	// case lid takes the alert colour and is where the alert light comes from
