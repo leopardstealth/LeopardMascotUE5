@@ -65,7 +65,9 @@ struct FLeoAlert
 	int32 Tier = 1;       // 0 prime, 1..3
 	int32 Bits = 0;
 	int32 Count = 0;
+	int32 Months = 0;
 	FString Name;
+	FString Recip;        // single gift: who got it
 };
 
 UCLASS()
@@ -226,6 +228,8 @@ private:
 	float SignIKDbg[4] = { 0.f, 0.f, 0.f, 0.f };   // log: IK target distance / arm length per side (world)
 	float SignWidthLatched = -1.f;   // narrowest arm-reach width seen this alert (the sign never goes wider)
 	TSet<FName> AnimInterpLogged;      // animations already switched to smooth (logged once each)
+	bool bLidWords = false;            // we showed the case-lid texts for a sign alert (hide them again after)
+	FString WordsLogged;               // last wording logged (once per alert)
 	FTransform SignHideXf() const;
 	void SignFlightTick(float Now);
 	// case lid takes the alert colour and is where the alert light comes from

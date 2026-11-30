@@ -323,6 +323,8 @@ void ULeopardToolsSubsystem::TrackAlerts(float Now)
 				const bool bResub = PropInt(PResub, Item) != 0;
 				const bool bBomb = PropInt(PBomb, Item) != 0;
 				const FString Recip = PropString(PRecip, Item);
+				A.Months = (int32)Months;
+				A.Recip = Recip;
 				const FString TL = Type.ToLower();
 				if (A.Bits > 0 || TL.Contains(TEXT("cheer"))) A.Kind = 5;
 				else if (bBomb || A.Count > 1 || TL.Contains(TEXT("bomb"))) A.Kind = 4;
@@ -862,10 +864,16 @@ void ULeopardToolsSubsystem::SetupSignAndTexts()
 
 // hand grip + glow tunables (test scripts can change them with "dbg <key> <value>")
 static float GGripT = 0.6f;      // grip point: wrist -> middle knuckle
-static float GGripZ = -0.35f;    // frame's bottom edge relative to the grip points (fingers wrap over it)
+static float GGripZ = -0.9f;     // frame's bottom edge relative to the grip points (Nov 30: hands hold the sides, a bit up from the bottom)
 static float GGripX = -0.55f;    // board face behind the fingers
 static float GGripPad = 1.4f;    // board reaches this far past each hand
-static float GCornerIn = 0.7f;   // his ask Nov 29: hands on the bottom corners; grip point this far in from the outer edge
+static float GCornerIn = -0.6f;  // grip point this far in from the frame's outer edge; his ask Nov 30: hands on the OUTSIDE edge
+                                 // (0.7 had the fingers over the board) -> negative = outside the frame
+static float GSignGrow = 2.0f;   // his note Nov 30: text enlarged until it almost reaches the sign / lid edges (at most this x)
+static float GLidGrow = 1.7f;    // one line on the lid (the name)
+static float GLidGrow2 = 1.1f;   // two lines on the lid (sax alerts: name + amount)
+static float GFillMargin = 0.6f; // gap left at the sign's sides when the text fills it
+static float GLidW = 1.0f;       // share of Artdeck's lid text width the lid lines may fill
 static float GIKMax = 1.f;       // 0 = Artdeck's arms (hands near the middle), 1 = full bend to the corners
 static float GCardGlow = 0.02f;   // wide soft glow behind each line
 static float GTextGlow = 0.85f;  // letter brightness (1 = washes toward white after exposure)
@@ -880,8 +888,104 @@ static float GReachUse = 1.0f;       // share of his full arm length the corner 
 static bool GTrace = false;          // test only: per-frame pose trace into report.jsonl
 static bool GAnimLinear = true;      // his ask Nov 29 (2): Artdeck's animations are Step-keyed at 30 fps (held every other frame at 60,
                                      // longer when slowed) -> blend between keys so every frame moves
+
+// ---- his wording (Nov 30): sign alerts = the alert on the sign, the name on the case lid; sax alerts = name on top
+// of the lid, the amount under it. Defaults below; Saved\LeopardAlertWords.txt ("key.s1 = TEXT", keys s1 s2 l1 l2,
+// plus "anon = ...") overrides them without a rebuild. {name} {bits} {count} {months} {tier} {recipient}.
+struct FLeoWords { FString S1, S2, L1, L2; };
+static TMap<FString, FLeoWords> GWords;
+static FString GAnonWord = TEXT("ANONYMOUS");
+static bool GWordsOn = true;
+static FDateTime GWordsStamp = FDateTime::MinValue();
+static float GWordsCheckAt = -100.f;
+static void WordsDefaults()
+{
+	GWords.Reset();
+	auto D = [](const TCHAR* K, const TCHAR* S1, const TCHAR* S2, const TCHAR* L1, const TCHAR* L2) { GWords.Add(K, FLeoWords{ S1, S2, L1, L2 }); };
+	// his answers in the wording form (Nov 30) + his notes ({tiername} on resubs, T2/T3 on gifted subs)
+	D(TEXT("sub1"), TEXT("NEW SUB"), TEXT("(TIER 1)"), TEXT("{name}"), TEXT(""));
+	D(TEXT("subprime"), TEXT("PRIME SUB"), TEXT(""), TEXT("{name}"), TEXT(""));
+	D(TEXT("sub2"), TEXT("NEW SUB"), TEXT("(TIER 2)"), TEXT("{name}"), TEXT(""));
+	D(TEXT("sub3"), TEXT("NEW SUB"), TEXT("(TIER 3)"), TEXT("{name}"), TEXT(""));
+	D(TEXT("resub"), TEXT("{months} MONTHS"), TEXT("{tiername}"), TEXT("{name}"), TEXT(""));
+	D(TEXT("resub23"), TEXT("{months} MONTHS"), TEXT("TIER {tier}"), TEXT("{name}"), TEXT(""));
+	D(TEXT("gift1"), TEXT("GIFTED A {t}SUB TO"), TEXT("{recipient}"), TEXT("{name}"), TEXT(""));
+	D(TEXT("gifts"), TEXT("{count} GIFTED {t}SUBS"), TEXT(""), TEXT("{name}"), TEXT(""));
+	D(TEXT("cheer"), TEXT("{bits} BITS"), TEXT(""), TEXT("{name}"), TEXT(""));
+	D(TEXT("bigcheer"), TEXT(""), TEXT(""), TEXT("{name}"), TEXT("{bits} BITS"));
+	D(TEXT("bomb"), TEXT(""), TEXT(""), TEXT("{name}"), TEXT("{count} GIFT {t}SUBS"));
+	GAnonWord = TEXT("ANONYMOUS");
+}
+static void WordsMaybeReload(float Now, TFunctionRef<void(const FString&)> Log)
+{
+	if (GWords.Num() == 0) WordsDefaults();
+	if (Now - GWordsCheckAt < 2.f) return;
+	GWordsCheckAt = Now;
+	const FString File = FPaths::ProjectSavedDir() / TEXT("LeopardAlertWords.txt");
+	const FDateTime Stamp = IFileManager::Get().GetTimeStamp(*File);
+	if (Stamp == GWordsStamp) return;
+	GWordsStamp = Stamp;
+	WordsDefaults();
+	TArray<FString> Lines;
+	if (Stamp == FDateTime::MinValue() || !FFileHelper::LoadFileToStringArray(Lines, *File)) { Log(TEXT("Wording: defaults (no LeopardAlertWords.txt)")); return; }
+	int32 N = 0;
+	for (const FString& L : Lines)
+	{
+		FString K, V;
+		if (L.TrimStart().StartsWith(TEXT("#")) || !L.Split(TEXT("="), &K, &V)) continue;
+		K = K.TrimStartAndEnd().ToLower(); V = V.TrimStartAndEnd();
+		if (K == TEXT("anon")) { GAnonWord = V; ++N; continue; }
+		FString Base, Part;
+		if (!K.Split(TEXT("."), &Base, &Part)) continue;
+		FLeoWords& W = GWords.FindOrAdd(Base);
+		if (Part == TEXT("s1")) W.S1 = V; else if (Part == TEXT("s2")) W.S2 = V; else if (Part == TEXT("l1")) W.L1 = V; else if (Part == TEXT("l2")) W.L2 = V; else continue;
+		++N;
+	}
+	Log(FString::Printf(TEXT("Wording: %d lines from %s"), N, *File));
+}
+// "1 BITS" -> "1 BIT" (only a lone 1, not 21 or 100)
+static FString WordsSingular(FString S)
+{
+	static const TCHAR* Pl[] = { TEXT("BITS"), TEXT("SUBS"), TEXT("MONTHS") };
+	for (const TCHAR* P : Pl)
+	{
+		const FString Find = FString(TEXT("1 ")) + P;
+		int32 From = 0, At;
+		while ((At = S.Find(Find, ESearchCase::CaseSensitive, ESearchDir::FromStart, From)) != INDEX_NONE)
+		{
+			const int32 End = At + Find.Len();
+			const bool bStart = At == 0 || !FChar::IsDigit(S[At - 1]);
+			const bool bEnd = End >= S.Len() || !FChar::IsAlpha(S[End]);
+			if (bStart && bEnd) S.RemoveAt(End - 1, 1);
+			From = At + 1;
+		}
+	}
+	return S;
+}
+static FString WordsFill(const FString& Tpl, const FLeoAlert& A, const FString& Name)
+{
+	FString S = Tpl;
+	S = S.Replace(TEXT("{name}"), *Name, ESearchCase::IgnoreCase);
+	S = S.Replace(TEXT("{bits}"), *FString::FromInt(A.Bits), ESearchCase::IgnoreCase);
+	S = S.Replace(TEXT("{count}"), *FString::FromInt(FMath::Max(1, A.Count)), ESearchCase::IgnoreCase);
+	S = S.Replace(TEXT("{months}"), *FString::FromInt(FMath::Max(1, A.Months)), ESearchCase::IgnoreCase);
+	// {tiername} = PRIME / TIER 1..3 (his note: resub line 2 says Tier 1 or Prime); {t} = "T2 " / "T3 " before SUB(S)
+	// on gifted Tier 2/3 subs, nothing for Tier 1 (his note Nov 30)
+	S = S.Replace(TEXT("{tiername}"), A.Tier == 0 ? TEXT("PRIME") : *FString::Printf(TEXT("TIER %d"), FMath::Max(1, A.Tier)), ESearchCase::IgnoreCase);
+	S = S.Replace(TEXT("{t}"), A.Tier >= 2 ? *FString::Printf(TEXT("T%d "), A.Tier) : TEXT(""), ESearchCase::IgnoreCase);
+	S = S.Replace(TEXT("{tier}"), *FString::FromInt(FMath::Max(1, A.Tier)), ESearchCase::IgnoreCase);
+	S = S.Replace(TEXT("{recipient}"), *A.Recip, ESearchCase::IgnoreCase);
+	return WordsSingular(S.ToUpper().TrimStartAndEnd());
+}
+
 void LeoSetDebug2(const FString& Key, float V)
 {
+	if (Key == TEXT("words")) { GWordsOn = V != 0.f; return; }
+	if (Key == TEXT("signgrow")) { GSignGrow = V; return; }
+	if (Key == TEXT("lidgrow")) { GLidGrow = V; return; }
+	if (Key == TEXT("fillmargin")) { GFillMargin = V; return; }
+	if (Key == TEXT("lidw")) { GLidW = V; return; }
+	if (Key == TEXT("lidgrow2")) { GLidGrow2 = V; return; }
 	if (Key == TEXT("gript")) GGripT = V;
 	else if (Key == TEXT("gripz")) GGripZ = V;
 	else if (Key == TEXT("gripx")) GGripX = V;
@@ -999,6 +1103,78 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 	}
 
 	const FString FullName = Current.Name.ToUpper();
+
+	// his wording (Nov 30): sign = the alert, lid = the name; sax = name + amount on the lid
+	const bool bSignNow = SignMesh.IsValid() && SignMesh->IsVisible();
+	const bool bSaxNow = SaxMesh.IsValid() && SaxMesh->IsVisible();
+	bool bWords = false;
+	if (GWordsOn && bAlertRunning && Current.Kind > 0 && Texts.Num() >= 5 && (bSignNow || bSaxNow))
+	{
+		WordsMaybeReload(Now, [this](const FString& M) { LogLine(M); });
+		const FLeoAlert& A = Current;
+		FString Key;
+		switch (A.Kind)
+		{
+		case 1: Key = A.Tier == 0 ? TEXT("subprime") : A.Tier == 2 ? TEXT("sub2") : A.Tier == 3 ? TEXT("sub3") : TEXT("sub1"); break;
+		case 2: Key = A.Tier >= 2 ? TEXT("resub23") : TEXT("resub"); break;
+		case 3: Key = TEXT("gift1"); break;
+		case 4: Key = bSignNow ? TEXT("gifts") : TEXT("bomb"); break;
+		default: Key = bSignNow ? TEXT("cheer") : TEXT("bigcheer"); break;
+		}
+		if (const FLeoWords* W = GWords.Find(Key))
+		{
+			bWords = true;
+			FString Nm = FullName.TrimStartAndEnd();
+			// Artdeck's queue has long names cut ("THISISAVERYLO-"): the full one from the names we've seen
+			{
+				FString Stem = Nm;
+				const bool bCut = Stem.RemoveFromEnd(TEXT("...")) || Stem.RemoveFromEnd(TEXT("…")) || Stem.RemoveFromEnd(TEXT("-"));
+				if (bCut && Stem.Len() >= 3)
+				{
+					for (int32 n = RecentNames.Num() - 1; n >= 0; --n)
+					{
+						if (RecentNames[n].Len() > Stem.Len() && RecentNames[n].StartsWith(Stem, ESearchCase::IgnoreCase)) { Nm = RecentNames[n].ToUpper(); break; }
+					}
+				}
+			}
+			if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS")) Nm = GAnonWord.ToUpper();
+			auto Put = [&](int32 i, const FString& Str)
+			{
+				UTextRenderComponent* Tc = Texts[i].Comp.Get();
+				if (Tc && !GetTextOf(Tc).ToString().Equals(Str, ESearchCase::CaseSensitive)) Tc->SetText(FText::FromString(Str));
+			};
+			FString SignS;
+			if (bSignNow)
+			{
+				const FString S1 = WordsFill(W->S1, A, Nm), S2 = WordsFill(W->S2, A, Nm);
+				SignS = S1.IsEmpty() ? S2 : (S2.IsEmpty() ? S1 : S1 + TEXT("\n") + S2);
+				Put(0, FString());
+				Put(1, SignS);
+			}
+			const FString L1 = WordsFill(W->L1, A, Nm), L2 = WordsFill(W->L2, A, Nm);
+			Put(2, L1); Put(3, FString()); Put(4, L2);
+			for (int32 i = 2; i < 5; ++i)
+			{
+				// lines with words on, empty lines off (their glow copies follow)
+				if (UTextRenderComponent* Tc = Texts[i].Comp.Get()) { const bool bOn = !GetTextOf(Tc).IsEmpty(); if (Tc->IsVisible() != bOn) Tc->SetVisibility(bOn); }
+			}
+			if (bSignNow) { if (UTextRenderComponent* Tc = Texts[0].Comp.Get()) { if (Tc->IsVisible()) Tc->SetVisibility(false); } }
+			bLidWords = true;
+			const FString Logged = Key + TEXT(": sign [") + SignS.Replace(TEXT("\n"), TEXT(" / ")) + TEXT("] lid [") + L1 + TEXT(" / ") + L2 + TEXT("]");
+			if (Logged != WordsLogged) { WordsLogged = Logged; LogLine(TEXT("Wording ") + Logged); }
+		}
+	}
+	else if (bLidWords && !bSignNow && !bSaxNow)
+	{
+		// sign alert over: the lid goes back to how Artdeck had it (no text between alerts)
+		for (int32 i = 2; i < 5 && i < Texts.Num(); ++i)
+		{
+			if (UTextRenderComponent* Tc = Texts[i].Comp.Get()) { if (Tc->IsVisible()) Tc->SetVisibility(false); }
+		}
+		bLidWords = false;
+		WordsLogged.Reset();
+	}
+
 	for (int32 i = 0; i < Texts.Num(); ++i)
 	{
 		FTextInfo& Info = Texts[i];
@@ -1006,7 +1182,7 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		if (!Tc) continue;
 
 		// full name instead of Artdeck's shortened one ("THISISAVERYLO-"); long names shrink to fit instead
-		if (S.bFitSign && bAlertRunning && (!FullName.IsEmpty() || RecentNames.Num() > 0) && (i == 0 || i == 2))
+		if (!bWords && S.bFitSign && bAlertRunning && (!FullName.IsEmpty() || RecentNames.Num() > 0) && (i == 0 || i == 2))
 		{
 			FString Cur = GetTextOf(Tc).ToString().TrimStartAndEnd();
 			Cur.RemoveFromEnd(TEXT("..."));
@@ -1023,7 +1199,7 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 			}
 		}
 		// "GIFTED A SUB / TO / NAME" -> "GIFTED A SUB TO / NAME" (his ask, Nov 29)
-		if (i == 1 && bAlertRunning)
+		if (i == 1 && bAlertRunning && !bWords)
 		{
 			const FString Cur = GetTextOf(Tc).ToString();
 			FString Fixed = Cur.Replace(TEXT("\r\nTO\r\n"), TEXT(" TO\r\n")).Replace(TEXT("\nTO\n"), TEXT(" TO\n"));
@@ -1099,6 +1275,14 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		const float Want = (Natural > Allowed && Natural > 0.f) ? Info.OrigSize * Allowed / Natural : Info.OrigSize;
 		if (FMath::Abs(Tc->WorldSize - Want) > 1e-3f) Tc->SetWorldSize(Want);
 	};
+	// grow or shrink so the line is Allowed wide (never more than MaxGrow x Artdeck's size)
+	auto SetFill = [](FTextInfo& Info, float Natural, float Allowed, float MaxGrow)
+	{
+		UTextRenderComponent* Tc = Info.Comp.Get();
+		if (!Tc) return;
+		const float Want = Natural > 0.f ? Info.OrigSize * FMath::Min(Allowed / Natural, MaxGrow) : Info.OrigSize;
+		if (FMath::Abs(Tc->WorldSize - Want) > 1e-3f) Tc->SetWorldSize(Want);
+	};
 
 	USkeletalMeshComponent* SM = SignMesh.Get();
 	const bool bSignShown = SM && SM->IsVisible();
@@ -1166,8 +1350,19 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		const float ReachNow = SignWidthLatched > 0.f ? SignWidthLatched : ReachInner;
 		const float MaxInner = FMath::Max(GSignMinInner, FMath::Min(GSignMaxInner, ReachNow));
 		BoardInnerW = S.bFitSign ? FMath::Clamp(Need, GSignMinInner, MaxInner) : FMath::Min(GDefInner, MaxInner);
-		SetSize(Texts[0], N0, BoardInnerW - GMargin);
-		SetSize(Texts[1], N1, BoardInnerW - GMargin);
+		if (bWords && S.bFitSign)
+		{
+			// his note Nov 30: the sign's text is enlarged until it almost reaches the edges -> the sign is as wide as
+			// his arms reach and the text fills it (shrinks if it's still too long)
+			BoardInnerW = MaxInner;
+			SetFill(Texts[0], N0, BoardInnerW - GFillMargin, GSignGrow);
+			SetFill(Texts[1], N1, BoardInnerW - GFillMargin, GSignGrow);
+		}
+		else
+		{
+			SetSize(Texts[0], N0, BoardInnerW - GMargin);
+			SetSize(Texts[1], N1, BoardInnerW - GMargin);
+		}
 
 		// hands to the bottom corners: grip targets on the board's bottom line, just in from each outer edge
 		{
@@ -1184,11 +1379,12 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		const FVector Su = UserTextRel.GetScale3D();
 		const FVector ScU = FVector(Pop);
 		const FVector ScA = Texts[1].OrigScale * Pop / Su;
-		const float UserH = UserT->GetTextLocalSize().Z * ScU.Z;
+		const bool bNoUser = GetTextOf(UserT).IsEmpty();   // his wording: the name is on the lid, the sign has only the alert
+		const float UserH = bNoUser ? 0.f : UserT->GetTextLocalSize().Z * ScU.Z;
 		const float ActH = ActT->GetTextLocalSize().Z * ScA.Z;
 		const float InBot = GGripZ + GBorder;
 		const float ActBottom = InBot + 0.45f;
-		const float UserBottom = ActBottom + ActH + 0.3f;
+		const float UserBottom = ActBottom + ActH + (bNoUser ? 0.f : 0.3f);
 		const float InTop = UserBottom + UserH + 0.5f;
 		const float InH = InTop - InBot;
 		const float TextX = GGripX + 0.35f;
@@ -1239,7 +1435,15 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 	// ---- case lid texts: shrink to fit, then stack the visible lines so they never overlap (they did while popping)
 	for (int32 i = 2; i < Texts.Num(); ++i)
 	{
-		if (Texts[i].LimitLocal > 0.f) SetSize(Texts[i], Natural(Texts[i]), Texts[i].LimitLocal);
+		if (Texts[i].LimitLocal <= 0.f) continue;
+		if (bWords)
+		{
+			// his note: fill the lid. Two lines share its height (test c39: "1000 BITS" at the one-line size ran off the lid)
+			int32 NLid = 0;
+			for (int32 j = 2; j < Texts.Num() && j < 5; ++j) { if (Texts[j].Comp.IsValid() && !GetTextOf(Texts[j].Comp.Get()).IsEmpty()) ++NLid; }
+			SetFill(Texts[i], Natural(Texts[i]), FMath::Min(Texts[i].LimitLocal, 8.2f) * GLidW, NLid > 1 ? GLidGrow2 : GLidGrow);
+		}
+		else SetSize(Texts[i], Natural(Texts[i]), Texts[i].LimitLocal);
 	}
 	if (Texts.Num() >= 5 && Texts[2].Comp.IsValid())
 	{
