@@ -138,6 +138,8 @@ void ULeopardToolsSubsystem::LoadSettings()
 	GConfig->GetBool(GSection, TEXT("SmoothPoses"), S.bSmoothPoses, Ini);
 	GConfig->GetBool(GSection, TEXT("IdleVariety"), S.bIdleVariety, Ini);
 	GConfig->GetBool(GSection, TEXT("EndWithSound"), S.bEndWithSound, Ini);
+	GConfig->GetFloat(GSection, TEXT("IdleSpeed"), S.IdleSpeed, Ini);
+	S.IdleSpeed = FMath::Clamp(S.IdleSpeed, 0.3f, 1.f);
 	GConfig->GetString(GSection, TEXT("TestName"), S.TestName, Ini);
 	GConfig->GetInt(GSection, TEXT("Tier"), S.Tier, Ini);
 	GConfig->GetInt(GSection, TEXT("Months"), S.Months, Ini);
@@ -170,6 +172,7 @@ void ULeopardToolsSubsystem::SaveSettings()
 	GConfig->SetBool(GSection, TEXT("SmoothPoses"), S.bSmoothPoses, Ini);
 	GConfig->SetBool(GSection, TEXT("IdleVariety"), S.bIdleVariety, Ini);
 	GConfig->SetBool(GSection, TEXT("EndWithSound"), S.bEndWithSound, Ini);
+	GConfig->SetFloat(GSection, TEXT("IdleSpeed"), S.IdleSpeed, Ini);
 	GConfig->SetString(GSection, TEXT("TestName"), *S.TestName, Ini);
 	GConfig->SetInt(GSection, TEXT("Tier"), S.Tier, Ini);
 	GConfig->SetInt(GSection, TEXT("Months"), S.Months, Ini);
@@ -755,6 +758,22 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 							]
 							+ SHorizontalBox::Slot().AutoWidth().Padding(8, 0, 0, 0)
 							[ Button(TEXT("Preview effects"), [](ULeopardToolsSubsystem* S) { S->PreviewFX(); }) ]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+							[ SNew(STextBlock).Text(LOCTEXT("IdleSpeed", "Idle speed (1 = Artdeck's, lower = calmer)")).Font(Font(11)) ]
+							+ SHorizontalBox::Slot().AutoWidth()
+							[
+								SNew(SBox).WidthOverride(90)
+								[
+									SNew(SSpinBox<float>).MinValue(0.3f).MaxValue(1.f).Delta(0.05f)
+									.Value_Lambda([WeakThis]() { return WeakThis.IsValid() ? WeakThis->Settings.IdleSpeed : 1.f; })
+									.OnValueChanged_Lambda([WeakThis](float V) { if (WeakThis.IsValid()) { WeakThis->Settings.IdleSpeed = V; } })
+									.OnValueCommitted_Lambda([WeakThis](float V, ETextCommit::Type) { if (WeakThis.IsValid()) { WeakThis->Settings.IdleSpeed = V; WeakThis->SaveSettings(); } })
+								]
+							]
 						]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Bounce lighting (adds green spill on green screen)"), &FLeopardAlertSettings::bBounceLight) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Reflections"), &FLeopardAlertSettings::bReflections) ]

@@ -48,6 +48,7 @@ struct FLeopardAlertSettings
 	bool bSmoothPoses = true;    // blend between sitting / sign / sax instead of snapping
 	bool bIdleVariety = true;    // now and then: a look, a few nods, a brow raise; mostly still
 	bool bEndWithSound = true;   // finish the alert when its sound ends (Artdeck holds every alert ~10-16 s)
+	float IdleSpeed = 0.6f;      // his ask Nov 29: idle too jerky -> Artdeck's idle animation + our looks/nods slowed
 
 	// test alert inputs (also remembered)
 	FString TestName = TEXT("TestViewer");
@@ -212,6 +213,12 @@ private:
 	int32 SignFlight = 0;            // 0 none, 1 case -> hands, 2 hands -> case
 	float SignFlightStart = -100.f;
 	FTransform SignFlightFrom;
+	// his ask Nov 29: hands grip the bottom corners -> arms bent (two-bone IK) to targets set from the board width
+	FVector SignPreGrip[2];          // world grip points from Artdeck's pose, before our bend (L, R)
+	bool bHavePreGrip = false;
+	FVector SignIKTarget[2];         // world grip targets: the board's bottom corners
+	float SignIKWeight = 0.f;
+	float SignIKMiss[2] = { 0.f, 0.f };   // how far each hand fell short (out of reach), for the log
 	FTransform SignHideXf() const;
 	void SignFlightTick(float Now);
 	// case lid takes the alert colour and is where the alert light comes from

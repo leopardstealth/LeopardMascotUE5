@@ -864,6 +864,8 @@ static float GGripT = 0.6f;      // grip point: wrist -> middle knuckle
 static float GGripZ = -0.35f;    // frame's bottom edge relative to the grip points (fingers wrap over it)
 static float GGripX = -0.55f;    // board face behind the fingers
 static float GGripPad = 1.4f;    // board reaches this far past each hand
+static float GCornerIn = 0.7f;   // his ask Nov 29: hands on the bottom corners; grip point this far in from the outer edge
+static float GIKMax = 1.f;       // 0 = Artdeck's arms (hands near the middle), 1 = full bend to the corners
 static float GCardGlow = 0.02f;   // wide soft glow behind each line
 static float GTextGlow = 0.85f;  // letter brightness (1 = washes toward white after exposure)
 static float GLidTextGlow = 0.95f; // lid letters a bit brighter (on the blue lid)
@@ -878,6 +880,8 @@ void LeoSetDebug2(const FString& Key, float V)
 	else if (Key == TEXT("gripz")) GGripZ = V;
 	else if (Key == TEXT("gripx")) GGripX = V;
 	else if (Key == TEXT("grippad")) GGripPad = V;
+	else if (Key == TEXT("cornerin")) GCornerIn = V;
+	else if (Key == TEXT("ik")) GIKMax = V;
 	else if (Key == TEXT("cardglow")) GCardGlow = V;
 	else if (Key == TEXT("haloglow")) GHaloGlow = V;
 	else if (Key == TEXT("signmax")) GSignMaxInner = V;
@@ -1105,12 +1109,13 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		UTextRenderComponent* UserT = Texts[0].Comp.Get();
 		UTextRenderComponent* ActT = Texts[1].Comp.Get();
 		const FTransform NameW = UserTextRel * SM->GetSocketTransform(SignSocket);
-		auto Grip = [&](const TCHAR* Wrist, const TCHAR* Knuckle)
+		// grips from Artdeck's pose (before our arm bend, or the board would chase the hands it moves)
+		auto Grip = [&](int32 Side, const TCHAR* Wrist, const TCHAR* Knuckle)
 		{
-			return NameW.InverseTransformPosition(FMath::Lerp(SM->GetBoneLocation(Wrist), SM->GetBoneLocation(Knuckle), GGripT));
+			return NameW.InverseTransformPosition(bHavePreGrip ? SignPreGrip[Side] : FMath::Lerp(SM->GetBoneLocation(Wrist), SM->GetBoneLocation(Knuckle), GGripT));
 		};
-		const FVector GL = Grip(TEXT("Wrist_L"), TEXT("MiddleFinger2_L"));
-		const FVector GR = Grip(TEXT("Wrist_R"), TEXT("MiddleFinger2_R"));
+		const FVector GL = Grip(0, TEXT("Wrist_L"), TEXT("MiddleFinger2_L"));
+		const FVector GR = Grip(1, TEXT("Wrist_R"), TEXT("MiddleFinger2_R"));
 		const FVector Lo = GL.Y < GR.Y ? GL : GR;
 		const FVector Hi = GL.Y < GR.Y ? GR : GL;
 		const float Span = FVector2D(Hi.Y - Lo.Y, Hi.Z - Lo.Z).Size();
@@ -1125,6 +1130,18 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		BoardInnerW = S.bFitSign ? FMath::Clamp(FMath::Max(Need, Grips), GDefInner, GSignMaxInner) : FMath::Max(GDefInner, Grips);
 		SetSize(Texts[0], N0, BoardInnerW - GMargin);
 		SetSize(Texts[1], N1, BoardInnerW - GMargin);
+
+		// hands to the bottom corners: grip targets on the board's bottom line, just in from each outer edge
+		{
+			const float Half = FMath::Max(0.5f * Span, 0.5f * BoardInnerW + GBorder - GCornerIn);
+			const float OX = BoardF.GetLocation().X;
+			const FVector TLo = NameW.TransformPosition(BoardF.TransformPosition(FVector(Lo.X - OX, -Half, 0.f)));
+			const FVector THi = NameW.TransformPosition(BoardF.TransformPosition(FVector(Hi.X - OX, Half, 0.f)));
+			const bool bLLo = GL.Y < GR.Y;
+			SignIKTarget[0] = bLLo ? TLo : THi;
+			SignIKTarget[1] = bLLo ? THi : TLo;
+			SignIKWeight = GIKMax * FMath::SmoothStep(0.f, 1.f, (Now - SignShownAt) / 0.45f);
+		}
 
 		// stack from the bottom edge up: action text, then the name
 		const FVector Su = UserTextRel.GetScale3D();
@@ -1151,8 +1168,8 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		if (!ActT->GetRelativeTransform().Equals(ActRel, 1e-4f)) ActT->SetRelativeTransform(ActRel);
 
 		if (Now - SignShownAt >= 0.7f && Now - SignShownAt < 0.7f + Dt)
-			LogLine(FString::Printf(TEXT("Sign grip: L(%.2f %.2f %.2f) R(%.2f %.2f %.2f) span %.2f tilt %.1f deg, inner %.2f x %.2f, need %.2f"),
-				GL.X, GL.Y, GL.Z, GR.X, GR.Y, GR.Z, Span, FMath::RadiansToDegrees(FMath::Atan2(Hi.Z - Lo.Z, Hi.Y - Lo.Y)), BoardInnerW, InH, Need));
+			LogLine(FString::Printf(TEXT("Sign grip: L(%.2f %.2f %.2f) R(%.2f %.2f %.2f) span %.2f tilt %.1f deg, inner %.2f x %.2f, need %.2f, corner bend %.2f, hands short by %.2f / %.2f (world)"),
+				GL.X, GL.Y, GL.Z, GR.X, GR.Y, GR.Z, Span, FMath::RadiansToDegrees(FMath::Atan2(Hi.Z - Lo.Z, Hi.Y - Lo.Y)), BoardInnerW, InH, Need, SignIKWeight, SignIKMiss[0], SignIKMiss[1]));
 
 		const float InCZ = 0.5f * (InTop + InBot);
 		auto Place = [&](UStaticMeshComponent* C, float X, float Thick, float Wd, float Ht)
@@ -1172,6 +1189,7 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 	}
 	else if (!bSignShown && SignFlight != 2)
 	{
+		SignIKWeight = 0.f;
 		for (UStaticMeshComponent* C : { BoardFrame.Get(), BoardInner.Get(), BoardOutline.Get() }) { if (C && C->IsVisible()) C->SetVisibility(false); }
 	}
 	else if (!bSignShown && SignFlight == 2)
@@ -1620,6 +1638,18 @@ void ULeopardToolsSubsystem::PoseTick(float Now, float Dt)
 		if (bShown) R.LastShown = Now;
 	}
 
+	// ---- idle speed (his ask Nov 29: idle too jerky): Artdeck's sitting animation plays slower while no alert runs,
+	// and our own looks / nods move slower and last longer
+	const float Ts = FMath::Clamp(Settings.IdleSpeed, 0.3f, 1.f);
+	for (FLeoCompData& C : P.Comps)
+	{
+		USkeletalMeshComponent* M = C.Comp.Get();
+		if (!M || !P.Rigs.IsValidIndex(C.Rig)) continue;
+		const bool bBase = P.Rigs[C.Rig].Main.IsValid() && P.Rigs[C.Rig].Main->GetName() == TEXT("Mascot_Leopard_Base");
+		const float Want = (bBase && !bAlertRunning) ? Ts : 1.f;
+		if (M->GlobalAnimRateScale != Want) M->GlobalAnimRateScale = Want;
+	}
+
 	// ---- idle variety: pick a little behaviour every few seconds (about a 20 s cycle with blinks)
 	const bool bIdle = Settings.bIdleVariety && !bAlertRunning;
 	P.Weight = FMath::FInterpTo(P.Weight, bIdle ? 1.f : 0.f, Dt, 3.f);
@@ -1649,14 +1679,14 @@ void ULeopardToolsSubsystem::PoseTick(float Now, float Dt)
 			}
 			P.LastBehavior = B;
 		}
-		P.BehaviorEnd = Now + (bRest ? P.Rand.FRandRange(5.f, 10.f) : P.Rand.FRandRange(1.8f, 3.f));
+		P.BehaviorEnd = Now + (bRest ? P.Rand.FRandRange(5.f, 10.f) : P.Rand.FRandRange(1.8f, 3.f)) / Ts;
 		if (bRest) P.LastBehavior = 100;
 		if (B == 2) GhostHop();
 	}
-	const float K = 1.f - FMath::Exp(-Dt * 4.f);
+	const float K = 1.f - FMath::Exp(-Dt * 4.f * Ts);
 	P.Yaw += (P.TYaw - P.Yaw) * K;
 	P.Tilt += (P.TTilt - P.Tilt) * K;
-	const float NodT = Now - P.NodPhase;   // 3 nods in ~1.9 s, then still
+	const float NodT = (Now - P.NodPhase) * Ts;   // 3 nods in ~1.9 s at speed 1, then still
 	P.Nod += ((P.bNodding && NodT < 1.9f ? 7.f * FMath::Sin(NodT * 2.f * PI * 1.6f) : P.TNod) - P.Nod) * FMath::Min(1.f, (P.bNodding ? 4.f : 1.f) * K);
 	P.Chest += (P.TChest - P.Chest) * K;
 	P.Brow += (P.TBrow - P.Brow) * (1.f - FMath::Exp(-Dt * 8.f));
@@ -1813,9 +1843,61 @@ void ULeopardToolsSubsystem::OnBonesFinalized(TWeakObjectPtr<USkeletalMeshCompon
 		// bones hid the eyes behind the glasses (his report Nov 29, confirmed in test frames)
 	}
 
+	// 3) sign: bend the arms so the hands hold the board's bottom corners (his ask Nov 29; Artdeck's pose holds it
+	//    near the middle of the bottom edge). Two-bone IK shoulder -> elbow -> wrist, hand keeps its own angle.
+	if (R.Main.IsValid() && R.Main->GetName() == TEXT("SK_LeopardMascot_Sign"))
+	{
+		const FTransform CX = Comp->GetComponentTransform();
+		auto Up = [D](int32 From, const TCHAR* Want) -> int32
+		{
+			for (int32 B = D->Par.IsValidIndex(From) ? D->Par[From] : INDEX_NONE, n = 0; B != INDEX_NONE && n < 8; B = D->Par.IsValidIndex(B) ? D->Par[B] : INDEX_NONE, ++n)
+			{
+				const FString S = D->Names[B].ToString();
+				if (S.Contains(Want) && !S.Contains(TEXT("Part"))) return B;
+			}
+			return INDEX_NONE;
+		};
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const int32 Wr = Bone(Side == 0 ? TEXT("Wrist_L") : TEXT("Wrist_R"));
+			const int32 Fi = Bone(Side == 0 ? TEXT("MiddleFinger2_L") : TEXT("MiddleFinger2_R"));
+			if (!CS.IsValidIndex(Wr) || !CS.IsValidIndex(Fi)) continue;
+			const FVector GripCS = FMath::Lerp(CS[Wr].GetLocation(), CS[Fi].GetLocation(), GGripT);
+			if (D->bMain) { SignPreGrip[Side] = CX.TransformPosition(GripCS); bHavePreGrip = true; }
+			const float W = FMath::Clamp(SignIKWeight, 0.f, 1.f);
+			if (W <= 0.001f || !Comp->IsVisible()) { if (D->bMain) SignIKMiss[Side] = 0.f; continue; }
+			int32 El = Up(Wr, TEXT("Elbow"));
+			if (El == INDEX_NONE) El = D->Par[Wr];
+			int32 Sh = Up(El, TEXT("Shoulder"));
+			if (Sh == INDEX_NONE && D->Par.IsValidIndex(El)) Sh = D->Par[El];
+			if (!CS.IsValidIndex(El) || !CS.IsValidIndex(Sh)) continue;
+
+			const FVector S = CS[Sh].GetLocation(), E = CS[El].GetLocation(), Wp = CS[Wr].GetLocation();
+			const FVector TgtW = Wp + W * ((CX.InverseTransformPosition(SignIKTarget[Side]) - (GripCS - Wp)) - Wp);
+			const float A = (E - S).Size(), Bl = (Wp - E).Size();
+			FVector ToT = TgtW - S;
+			const float Dist = ToT.Size();
+			if (A < 1e-3f || Bl < 1e-3f || Dist < 1e-3f) continue;
+			const FVector Dir = ToT / Dist;
+			const float Dc = FMath::Clamp(Dist, FMath::Abs(A - Bl) + 1e-3f, (A + Bl) * 0.999f);
+			FVector Pole = (E - S) - Dir * FVector::DotProduct(E - S, Dir);
+			if (!Pole.Normalize()) { Pole = FVector::CrossProduct(Dir, FVector::ForwardVector); if (!Pole.Normalize()) continue; }
+			const float CosA = FMath::Clamp((A * A + Dc * Dc - Bl * Bl) / (2.f * A * Dc), -1.f, 1.f);
+			const FVector E2 = S + Dir * A * CosA + Pole * A * FMath::Sqrt(FMath::Max(0.f, 1.f - CosA * CosA));
+			const FQuat Hand0 = CS[Wr].GetRotation();
+			RotateSubtree(CS, D->Kids, Sh, FQuat::FindBetweenNormals((E - S).GetSafeNormal(), (E2 - S).GetSafeNormal()), &S);
+			const FVector E1 = CS[El].GetLocation();
+			const FVector W1 = CS[Wr].GetLocation();
+			RotateSubtree(CS, D->Kids, El, FQuat::FindBetweenNormals((W1 - E1).GetSafeNormal(), (S + Dir * Dc - E1).GetSafeNormal()), &E1);
+			const FVector Wn = CS[Wr].GetLocation();
+			RotateSubtree(CS, D->Kids, Wr, (Hand0 * CS[Wr].GetRotation().Inverse()).GetNormalized(), &Wn);
+			if (D->bMain) SignIKMiss[Side] = CX.TransformVector(TgtW - CS[Wr].GetLocation()).Size();
+		}
+	}
+
 	D->LastOut = CS;
 
-	// 3) remember the final pose of the visible main mesh (source for the next blend)
+	// 4) remember the final pose of the visible main mesh (source for the next blend)
 	if (D->bMain && Comp->IsVisible())
 	{
 		R.SnapNames = D->Names;
