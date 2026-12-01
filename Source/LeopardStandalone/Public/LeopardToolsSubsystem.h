@@ -333,6 +333,8 @@ private:
 	void NeonShow(bool bOn);
 	TWeakObjectPtr<class UProceduralMeshComponent> NeonTube, NeonHalo;
 	TWeakObjectPtr<class UProceduralMeshComponent> NeonMask;   // hidden: glow shape into custom stencil 77 (alpha mask)
+	float NeonPanelGap = 0.f;      // test log: panel edge vs tube inner edge (< 0 = panel under the tube, no gap)
+	float NeonPanelCorner = 0.f;   // test log: room left at the panel's corners inside the tube (> 0 = corner hidden)
 	UMaterialInstanceDynamic* NeonTubeMID = nullptr;
 	UMaterialInstanceDynamic* NeonHaloMID = nullptr;
 	float NeonW = 0.f, NeonH = 0.f;          // centreline size built

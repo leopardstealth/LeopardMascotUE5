@@ -1506,7 +1506,18 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 			if (!C->IsVisible()) C->SetVisibility(true);
 		};
 		Place(BoardFrame.Get(), -0.25f, 0.4f, BoardInnerW + 2 * GBorder, InH + 2 * GBorder);
-		Place(BoardInner.Get(), 0.f, 0.02f, BoardInnerW, InH);
+		if (Settings.bNeonFrame && NeonTube.IsValid())
+		{
+			// his report Nov 30 (5): a gap showed between the neon tube and the sign panel. The panel now reaches in under
+			// the tube (its edge inside the tube), its square corners stay hidden inside the tube's round corners.
+			const float TW = BoardInnerW + 2.f * (GBorder - GNeonR), TH = InH + 2.f * (GBorder - GNeonR);   // tube centreline
+			const float Rc = FMath::Clamp(GNeonCorner, GNeonR * 1.5f, FMath::Min(0.5f * TW, 0.5f * TH) * 0.95f);
+			const float D = FMath::Clamp(Rc - (Rc + GNeonR) / UE_SQRT_2 + 0.02f, 0.3f * GNeonR, 0.9f * GNeonR);   // panel edge in from the centreline
+			NeonPanelGap = D - GNeonR;   // < 0 = panel edge sits under the tube (no gap)
+			NeonPanelCorner = (Rc + GNeonR) - UE_SQRT_2 * (Rc - D);              // > 0 = panel corner stays inside the tube
+			Place(BoardInner.Get(), 0.f, 0.02f, TW - 2.f * D, TH - 2.f * D);
+		}
+		else Place(BoardInner.Get(), 0.f, 0.02f, BoardInnerW, InH);
 		Place(BoardOutline.Get(), -0.35f, 0.4f, BoardInnerW + 2 * GBorder + 0.3f, InH + 2 * GBorder + 0.3f);
 		NeonPlace(FTransform(FQuat::Identity, FVector(GripX(), 0.f, InCZ)) * BoardF * UserTextRel, BoardInnerW + 2.f * (GBorder - GNeonR), InH + 2.f * (GBorder - GNeonR));   // tube's outer edge = the old frame's (his hands grip it there)
 		if (UStaticMeshComponent* In = BoardInner.Get())
