@@ -252,6 +252,7 @@ bool ULeopardToolsSubsystem::TestRunStep(const FString& Line, float Now)
 		else if (K == TEXT("textfx")) S.bTextFX = B;
 		else if (K == TEXT("neonglow")) S.NeonGlow = V;
 		else if (K == TEXT("sparkles")) S.bSparkles = B;
+		else if (K == TEXT("hat")) S.bSantaHat = B;
 		else if (K == TEXT("confetti")) S.bConfetti = B;
 		else if (K == TEXT("lightstrength")) S.LightStrength = V;
 		else if (K == TEXT("smoothposes")) S.bSmoothPoses = B;

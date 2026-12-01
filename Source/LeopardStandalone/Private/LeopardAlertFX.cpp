@@ -26,6 +26,8 @@
 #include "Sound/SoundSubmix.h"
 #include "Sound/AudioSettings.h"
 #include "UObject/UObjectIterator.h"
+#include "ProceduralMeshComponent.h"
+#include "AnimationRuntime.h"
 
 // confetti from the case + case growth (his ask Nov 30); test scripts tune them with "dbg <key> <value>"
 static float GConfettiSpan = 14.f;   // sax alerts: shots spread over this many seconds (their music is ~15.5 s)
@@ -97,6 +99,17 @@ static float GDwell = 2.2f;     // how much longer he holds a spot; 2.2 measures
 static float GMicro = 1.f;      // micro-movement strength (degrees-ish)
 static const float GDwellBin = 0.05f;
 
+// Santa hat (his ask Nov 30), in the mesh's own units (head top 14.6, glasses ~12.9, head ~7 wide); tunable from test scripts
+static float GHatZ = 13.35f;     // brim height (component units, rest pose)
+static float GHatY = -0.55f;     // brim centre front/back (the head's centre sits behind the bone)
+static float GHatTilt = 12.f;    // degrees the hat leans back
+static float GHatRoll = 6.f;     // degrees it leans to his left (picture right)
+static float GHatSize = 1.f;     // overall size
+static float GHatLine = 0.09f;   // black outline width (component units)
+static float GHatFlop = 1.f;     // how far the tip droops
+static int32 GHatGen = 0;        // bumped when a tunable changes -> rebuild
+static bool GHatOn = false;      // hat showing (set by HatTick)
+
 static const float GTransDur = 0.45f;
 
 // test-only switches (LeopardTest.cpp "dbg <key> <value>" / "behave <n>")
@@ -115,6 +128,13 @@ void LeoSetDebug(const FString& Key, float V)
 	else if (Key == TEXT("pivot")) GDbgPivot = (int32)V;
 	else if (Key == TEXT("dwell")) GDwell = FMath::Max(1.f, V);
 	else if (Key == TEXT("micro")) GMicro = FMath::Max(0.f, V);
+	else if (Key == TEXT("hatz")) { GHatZ = V; ++GHatGen; }
+	else if (Key == TEXT("haty")) { GHatY = V; ++GHatGen; }
+	else if (Key == TEXT("hattilt")) { GHatTilt = V; ++GHatGen; }
+	else if (Key == TEXT("hatroll")) { GHatRoll = V; ++GHatGen; }
+	else if (Key == TEXT("hatsize")) { GHatSize = FMath::Max(0.3f, V); ++GHatGen; }
+	else if (Key == TEXT("hatline")) { GHatLine = FMath::Max(0.f, V); ++GHatGen; }
+	else if (Key == TEXT("hatflop")) { GHatFlop = V; ++GHatGen; }
 }
 
 // ================================================================ helpers
@@ -212,6 +232,7 @@ void ULeopardToolsSubsystem::Tick(float DeltaTime)
 	TextTick(Now, Dt);
 	FxTick(Now, Dt);
 	PoseTick(Now, Dt);
+	HatTick();
 	SaxTick(Now);
 	if (bTest) TestTick(Now);
 }
@@ -908,6 +929,11 @@ static float GGripX = -0.55f;    // board face behind the fingers
 static float GGripPad = 1.4f;    // board reaches this far past each hand
 static float GCornerIn = -0.6f;  // grip point this far in from the frame's outer edge; his ask Nov 30: hands on the OUTSIDE edge
                                  // (0.7 had the fingers over the board) -> negative = outside the frame
+// with the Santa hat on the sign sat in the hat's band (band drawn over the words): board 1.45 further toward the camera,
+// grip 0.6 further out so the hands stay on its outside edge (tested c65/c66, Nov 30)
+static float GGripXHat = 0.9f, GCornerInHat = -1.2f;
+static float GripX() { return GHatOn ? GGripXHat : GGripX; }
+static float CornerIn() { return GHatOn ? GCornerInHat : GCornerIn; }
 static float GSignGrow = 2.0f;   // his note Nov 30: text enlarged until it almost reaches the sign / lid edges (at most this x)
 static float GLidGrow = 1.7f;    // one line on the lid (the name)
 static float GLidGrow2 = 1.1f;   // two lines on the lid (sax alerts: name + amount)
@@ -1033,6 +1059,8 @@ void LeoSetDebug2(const FString& Key, float V)
 	if (Key == TEXT("gript")) GGripT = V;
 	else if (Key == TEXT("gripz")) GGripZ = V;
 	else if (Key == TEXT("gripx")) GGripX = V;
+	else if (Key == TEXT("gripxhat")) GGripXHat = V;
+	else if (Key == TEXT("cornerinhat")) GCornerInHat = V;
 	else if (Key == TEXT("grippad")) GGripPad = V;
 	else if (Key == TEXT("cornerin")) GCornerIn = V;
 	else if (Key == TEXT("ik")) GIKMax = V;
@@ -1386,7 +1414,7 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 				ReachDbg[Side] = FVector(RC.X - RG.X, RC.Y, RC.Z) * Sc;
 				MaxHalf = FMath::Min(MaxHalf, Out);
 			}
-			if (MaxHalf < BIG_NUMBER) ReachInner = 2.f * (MaxHalf - GBorder + GCornerIn);
+			if (MaxHalf < BIG_NUMBER) ReachInner = 2.f * (MaxHalf - GBorder + CornerIn());
 		}
 		// the reach limit only ever narrows during one alert (his arms are still moving into the hold pose at first),
 		// so the sign never ends up wider than his hands reach and doesn't breathe with his idle
@@ -1410,7 +1438,7 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 
 		// hands to the bottom corners: grip targets on the board's bottom line, just in from each outer edge
 		{
-			const float Half = 0.5f * BoardInnerW + GBorder - GCornerIn;
+			const float Half = 0.5f * BoardInnerW + GBorder - CornerIn();
 			const FVector TLo = NameW.TransformPosition(BoardF.TransformPosition(FVector(Lo.X - OX, -Half, 0.f)));
 			const FVector THi = NameW.TransformPosition(BoardF.TransformPosition(FVector(Hi.X - OX, Half, 0.f)));
 			const bool bLLo = GL.Y < GR.Y;
@@ -1431,7 +1459,7 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		const float UserBottom = ActBottom + ActH + (bNoUser ? 0.f : 0.3f);
 		const float InTop = UserBottom + UserH + 0.5f;
 		const float InH = InTop - InBot;
-		const float TextX = GGripX + 0.35f;
+		const float TextX = GripX() + 0.35f;
 		auto HOff = [](const UTextRenderComponent* Tc, float W)
 		{
 			return Tc->HorizontalAlignment == EHTA_Left ? -0.5f * W : (Tc->HorizontalAlignment == EHTA_Right ? 0.5f * W : 0.f);
@@ -1453,7 +1481,7 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		auto Place = [&](UStaticMeshComponent* C, float X, float Thick, float Wd, float Ht)
 		{
 			if (!C) return;
-			C->SetRelativeTransform(FTransform(FQuat::Identity, FVector(GGripX + X, 0.f, InCZ), FVector(Thick, Wd, Ht) / 100.f) * BoardF * UserTextRel);
+			C->SetRelativeTransform(FTransform(FQuat::Identity, FVector(GripX() + X, 0.f, InCZ), FVector(Thick, Wd, Ht) / 100.f) * BoardF * UserTextRel);
 			if (!C->IsVisible()) C->SetVisibility(true);
 		};
 		Place(BoardFrame.Get(), -0.25f, 0.4f, BoardInnerW + 2 * GBorder, InH + 2 * GBorder);
@@ -2529,5 +2557,241 @@ void ULeopardToolsSubsystem::OnBonesFinalized(TWeakObjectPtr<USkeletalMeshCompon
 			const int32 Pa = D->Par.IsValidIndex(i) ? D->Par[i] : INDEX_NONE;
 			R.Snap[i] = (Pa != INDEX_NONE && Pa < i) ? CS[i].GetRelativeTransform(CS[Pa]) : CS[i];   // parent-relative
 		}
+	}
+}
+
+// ================================================================ Santa hat (his ask Nov 30)
+// Our own hat, built in code: white fluffy band just above the glasses, red cone over his spiky hair that bends back and
+// flops to his left, white pom-pom on the tip, black outline like the rest of him (inverted hull). One copy is pinned to
+// Head_M of each of his three meshes (sitting, sign, sax) and shows only while that mesh shows. Geometry is made in the
+// mesh's rest-pose (component) space from measurements of his head, then moved into Head_M's space.
+namespace
+{
+struct FHatPart
+{
+	TArray<FVector> V, N;
+	TArray<int32> T;
+	TArray<FVector2D> UV;
+};
+
+// a closed grid (rings x Segs, each ring a loop) -> triangles, smooth normals; Out = desired outward direction per vertex
+static void HatGrid(FHatPart& P, const TArray<FVector>& Pts, const TArray<FVector>& Out, int32 Rings, int32 Segs, bool bCloseRings)
+{
+	const int32 Base = P.V.Num();
+	P.V.Append(Pts);
+	P.N.Append(Out);
+	for (int32 r = 0; r < Rings; ++r) for (int32 s = 0; s < Segs; ++s) P.UV.Add(FVector2D((float)s / Segs, (float)r / FMath::Max(1, Rings - 1)));
+	const int32 RL = bCloseRings ? Rings : Rings - 1;
+	for (int32 r = 0; r < RL; ++r)
+	{
+		const int32 r2 = (r + 1) % Rings;
+		for (int32 s = 0; s < Segs; ++s)
+		{
+			const int32 s2 = (s + 1) % Segs;
+			const int32 a = Base + r * Segs + s, b = Base + r * Segs + s2, c = Base + r2 * Segs + s, d = Base + r2 * Segs + s2;
+			P.T.Append({ a, b, d, a, d, c });
+		}
+	}
+}
+
+// UE draws a triangle's front where (C-A)x(B-A) points; turn every triangle to face its vertices' outward normals
+// (or inward for the outline shell)
+static void HatFixWinding(FHatPart& P, bool bInward)
+{
+	for (int32 i = 0; i + 2 < P.T.Num(); i += 3)
+	{
+		const FVector& A = P.V[P.T[i]]; const FVector& B = P.V[P.T[i + 1]]; const FVector& C = P.V[P.T[i + 2]];
+		const FVector Fn = FVector::CrossProduct(C - A, B - A);
+		const FVector Nn = P.N[P.T[i]] + P.N[P.T[i + 1]] + P.N[P.T[i + 2]];
+		if ((FVector::DotProduct(Fn, Nn) < 0.f) != bInward) Swap(P.T[i + 1], P.T[i + 2]);
+	}
+}
+
+static void HatNormalize(TArray<FVector>& N) { for (FVector& n : N) n = n.GetSafeNormal(); }
+
+struct FHatGeo { FHatPart Red, White, Line; };
+
+static void HatMakeGeometry(FHatGeo& G)
+{
+	const float S = GHatSize;
+	// hat frame in the rest pose: origin = brim centre, Z = hat axis (leans back by Tilt, to his left by Roll)
+	const FVector O(0.f, GHatY, GHatZ);
+	const FQuat Q = FQuat(FVector(1, 0, 0), FMath::DegreesToRadians(GHatTilt)) * FQuat(FVector(0, 1, 0), FMath::DegreesToRadians(GHatRoll));
+	auto ToComp = [&](const FVector& L) { return O + Q.RotateVector(L * S); };
+	auto DirComp = [&](const FVector& L) { return Q.RotateVector(L).GetSafeNormal(); };
+	// his head at brim height: half width 3.55, half depth 2.65 (measured from the mesh)
+	const float Rx = 3.72f, Ry = 2.86f;
+
+	// ---- red body: tube along a curve that rises over the hair, bends back and droops to his left
+	const FVector B0(0, 0, -0.35f), B1(0, 0, 3.4f), B2(1.2f * GHatFlop, -1.0f, 6.1f), B3(4.6f * GHatFlop, -1.9f, 6.1f - 3.0f * GHatFlop);
+	auto Bez = [&](float t) { const float u = 1 - t; return B0 * u * u * u + B1 * 3 * u * u * t + B2 * 3 * u * t * t + B3 * t * t * t; };
+	const int32 NR = 40, NS = 28;
+	TArray<FVector> Sp; Sp.SetNum(NR + 1);
+	for (int32 i = 0; i <= NR; ++i) Sp[i] = Bez((float)i / NR);
+	// rotation-minimising frame along the curve
+	TArray<FVector> Tn, Xn, Yn; Tn.SetNum(NR + 1); Xn.SetNum(NR + 1); Yn.SetNum(NR + 1);
+	for (int32 i = 0; i <= NR; ++i) Tn[i] = (Sp[FMath::Min(i + 1, NR)] - Sp[FMath::Max(i - 1, 0)]).GetSafeNormal();
+	Xn[0] = FVector(1, 0, 0); Yn[0] = FVector::CrossProduct(Tn[0], Xn[0]).GetSafeNormal();
+	for (int32 i = 1; i <= NR; ++i)
+	{
+		const FQuat R = FQuat::FindBetweenNormals(Tn[i - 1], Tn[i]);
+		Xn[i] = R.RotateVector(Xn[i - 1]).GetSafeNormal();
+		Yn[i] = FVector::CrossProduct(Tn[i], Xn[i]).GetSafeNormal();
+	}
+	FVector2D EndR;
+	{
+		TArray<FVector> Pts, Nrm;
+		for (int32 i = 0; i <= NR; ++i)
+		{
+			const float t = (float)i / NR;
+			// taper: full head size at the band, ~0.32 at the tip; the ellipse turns round as it narrows
+			const float K = FMath::Lerp(1.f, 0.09f, FMath::Pow(t, 0.8f));
+			const float Ex = Rx * K, Ey = FMath::Lerp(Ry, Rx, FMath::Min(1.f, t * 2.f)) * K;
+			if (i == NR) EndR = FVector2D(Ex, Ey);
+			for (int32 s = 0; s < NS; ++s)
+			{
+				const float A = 2.f * PI * s / NS;
+				const float c = FMath::Cos(A), sn = FMath::Sin(A);
+				// soft folds in the cloth toward the tip
+				const float Fold = 1.f + 0.035f * FMath::Sin(5.f * A + 2.f) * FMath::SmoothStep(0.2f, 0.7f, t);
+				const FVector L = Sp[i] + (Xn[i] * c * Ex + Yn[i] * sn * Ey) * Fold;
+				Pts.Add(ToComp(L));
+				Nrm.Add(DirComp(Xn[i] * c / FMath::Max(Ex, 0.01f) + Yn[i] * sn / FMath::Max(Ey, 0.01f)));
+			}
+		}
+		HatGrid(G.Red, Pts, Nrm, NR + 1, NS, false);
+	}
+
+	// ---- white band: fluffy ring around the head at the bottom of the cone
+	{
+		const int32 NA = 64, NB = 14;
+		const float Tube = 0.78f;
+		TArray<FVector> Pts, Nrm;
+		for (int32 a = 0; a < NA; ++a)
+		{
+			const float A = 2.f * PI * a / NA;
+			const FVector C(FMath::Cos(A) * (Rx + 0.12f), FMath::Sin(A) * (Ry + 0.12f), 0.05f);
+			const FVector Rad = FVector(FMath::Cos(A) / (Rx + 0.12f), FMath::Sin(A) / (Ry + 0.12f), 0.f).GetSafeNormal();
+			for (int32 b = 0; b < NB; ++b)
+			{
+				const float Bt = 2.f * PI * b / NB;
+				const FVector D = Rad * FMath::Cos(Bt) + FVector(0, 0, 1) * FMath::Sin(Bt);
+				const float Fluff = 1.f + 0.07f * FMath::Sin(11.f * A) * FMath::Cos(3.f * Bt + A) + 0.04f * FMath::Sin(23.f * A + 1.f);
+				const FVector P = C + D * Tube * Fluff * FVector(1.f, 1.f, 0.85f);
+				Pts.Add(ToComp(P));
+				Nrm.Add(DirComp(D));
+			}
+		}
+		HatGrid(G.White, Pts, Nrm, NA, NB, true);
+	}
+
+	// ---- white pom-pom on the tip
+	{
+		const FVector Tip = Sp[NR] + Tn[NR] * 0.45f;
+		const float Rp = 1.05f;
+		const int32 NLat = 16, NLon = 24;
+		TArray<FVector> Pts, Nrm;
+		for (int32 la = 0; la <= NLat; ++la)
+		{
+			const float Th = PI * la / NLat;
+			for (int32 lo = 0; lo < NLon; ++lo)
+			{
+				const float Ph = 2.f * PI * lo / NLon;
+				const FVector D(FMath::Sin(Th) * FMath::Cos(Ph), FMath::Sin(Th) * FMath::Sin(Ph), FMath::Cos(Th));
+				const float Fluff = 1.f + 0.06f * FMath::Sin(7.f * Ph) * FMath::Sin(5.f * Th) + 0.04f * FMath::Sin(13.f * Ph + 4.f * Th);
+				Pts.Add(ToComp(Tip + D * Rp * Fluff));
+				Nrm.Add(DirComp(D));
+			}
+		}
+		HatGrid(G.White, Pts, Nrm, NLat + 1, NLon, false);
+	}
+	HatNormalize(G.Red.N); HatNormalize(G.White.N);
+	HatFixWinding(G.Red, false); HatFixWinding(G.White, false);
+
+	// ---- outline: both parts pushed out along their normals, drawn inside-out in black
+	for (const FHatPart* Src : { &G.Red, &G.White })
+	{
+		const int32 Base = G.Line.V.Num();
+		for (int32 i = 0; i < Src->V.Num(); ++i) { G.Line.V.Add(Src->V[i] + Src->N[i] * GHatLine); G.Line.N.Add(Src->N[i]); G.Line.UV.Add(Src->UV[i]); }
+		for (int32 k : Src->T) G.Line.T.Add(Base + k);
+	}
+	HatFixWinding(G.Line, true);
+	for (FVector& n : G.Line.N) n = -n;
+}
+}
+
+void ULeopardToolsSubsystem::HatBuild()
+{
+	for (TWeakObjectPtr<UProceduralMeshComponent>& H : Hats) { if (H.IsValid()) H->DestroyComponent(); }
+	Hats.Reset();
+	HatOwners.Reset();
+	AActor* A = SignActor.Get();
+	if (!A) return;
+	UMaterialInterface* RedBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_RedPants.MI_Cellshaded_RedPants"));
+	UMaterialInterface* WhiteBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_EyesWhite.MI_Cellshaded_EyesWhite"));
+	UMaterialInterface* LineMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_EyesBlack.MI_Cellshaded_EyesBlack"));
+	FHatGeo G;
+	HatMakeGeometry(G);
+	int32 Made = 0;
+	for (USkeletalMeshComponent* M : { BaseMesh.Get(), SignMesh.Get(), SaxMesh.Get() })
+	{
+		if (!M || !M->GetSkinnedAsset()) continue;
+		const FReferenceSkeleton& RS = M->GetSkinnedAsset()->GetRefSkeleton();
+		const int32 HB = RS.FindBoneIndex(TEXT("Head_M"));
+		if (HB == INDEX_NONE) continue;
+		const FTransform HeadRef = FAnimationRuntime::GetComponentSpaceTransformRefPose(RS, HB);
+		UProceduralMeshComponent* H = NewObject<UProceduralMeshComponent>(A, *FString::Printf(TEXT("LeopardSantaHat_%s"), *M->GetName()));
+		H->SetupAttachment(M, TEXT("Head_M"));
+		H->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		H->SetCastShadow(false);
+		H->bUseAsyncCooking = false;
+		H->RegisterComponent();
+		A->AddInstanceComponent(H);
+		auto Section = [&](int32 Idx, const FHatPart& P, UMaterialInterface* Mat, const FLinearColor* Col)
+		{
+			TArray<FVector> V, N;
+			V.Reserve(P.V.Num()); N.Reserve(P.N.Num());
+			for (const FVector& v : P.V) V.Add(HeadRef.InverseTransformPosition(v));
+			for (const FVector& n : P.N) N.Add(HeadRef.InverseTransformVectorNoScale(n).GetSafeNormal());
+			H->CreateMeshSection_LinearColor(Idx, V, P.T, N, P.UV, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+			if (Mat)
+			{
+				if (Col)
+				{
+					UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(Mat, H);
+					MID->SetVectorParameterValue(TEXT("Color"), *Col);
+					H->SetMaterial(Idx, MID);
+				}
+				else H->SetMaterial(Idx, Mat);
+			}
+		};
+		const FLinearColor Red(0.42f, 0.012f, 0.014f), White(0.86f, 0.86f, 0.86f);
+		Section(0, G.Red, RedBase, &Red);
+		Section(1, G.White, WhiteBase, &White);
+		if (GHatLine > 0.f) Section(2, G.Line, LineMat, nullptr);
+		H->SetVisibility(false);
+		Hats.Add(H);
+		HatOwners.Add(M);
+		++Made;
+	}
+	LogLine(FString::Printf(TEXT("Santa hat: %d copies, %d+%d+%d verts, red=%d white=%d line=%d, z %.2f tilt %.0f roll %.0f size %.2f"), Made,
+		G.Red.V.Num(), G.White.V.Num(), G.Line.V.Num(), RedBase != nullptr, WhiteBase != nullptr, LineMat != nullptr, GHatZ, GHatTilt, GHatRoll, GHatSize));
+}
+
+void ULeopardToolsSubsystem::HatTick()
+{
+	if (HatGen != GHatGen || (Hats.Num() == 0 && HatGen < 0))
+	{
+		HatGen = GHatGen;
+		HatBuild();
+	}
+	GHatOn = Settings.bSantaHat && Hats.Num() > 0;
+	for (int32 i = 0; i < Hats.Num(); ++i)
+	{
+		UProceduralMeshComponent* H = Hats[i].Get();
+		USkeletalMeshComponent* M = HatOwners.IsValidIndex(i) ? HatOwners[i].Get() : nullptr;
+		if (!H) continue;
+		const bool bOn = Settings.bSantaHat && M && M->IsVisible() && !M->bHiddenInGame;
+		if (H->IsVisible() != bOn) H->SetVisibility(bOn);
 	}
 }

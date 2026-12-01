@@ -139,6 +139,7 @@ void ULeopardToolsSubsystem::LoadSettings()
 	GConfig->GetBool(GSection, TEXT("IdleVariety"), S.bIdleVariety, Ini);
 	GConfig->GetBool(GSection, TEXT("EndWithSound"), S.bEndWithSound, Ini);
 	GConfig->GetFloat(GSection, TEXT("IdleSpeed"), S.IdleSpeed, Ini);
+	GConfig->GetBool(GSection, TEXT("SantaHat"), S.bSantaHat, Ini);
 	S.IdleSpeed = FMath::Clamp(S.IdleSpeed, 0.3f, 1.f);
 	GConfig->GetString(GSection, TEXT("TestName"), S.TestName, Ini);
 	GConfig->GetInt(GSection, TEXT("Tier"), S.Tier, Ini);
@@ -173,6 +174,7 @@ void ULeopardToolsSubsystem::SaveSettings()
 	GConfig->SetBool(GSection, TEXT("IdleVariety"), S.bIdleVariety, Ini);
 	GConfig->SetBool(GSection, TEXT("EndWithSound"), S.bEndWithSound, Ini);
 	GConfig->SetFloat(GSection, TEXT("IdleSpeed"), S.IdleSpeed, Ini);
+	GConfig->SetBool(GSection, TEXT("SantaHat"), S.bSantaHat, Ini);
 	GConfig->SetString(GSection, TEXT("TestName"), *S.TestName, Ini);
 	GConfig->SetInt(GSection, TEXT("Tier"), S.Tier, Ini);
 	GConfig->SetInt(GSection, TEXT("Months"), S.Months, Ini);
@@ -729,6 +731,7 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Smooth moves between sitting / sign / sax"), &FLeopardAlertSettings::bSmoothPoses) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Idle variety (now and then a look, a few nods)"), &FLeopardAlertSettings::bIdleVariety) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("End each alert when its sound ends"), &FLeopardAlertSettings::bEndWithSound) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Santa hat"), &FLeopardAlertSettings::bSantaHat) ]
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
 						[
 							SNew(SHorizontalBox)

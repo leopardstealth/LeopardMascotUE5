@@ -49,6 +49,7 @@ struct FLeopardAlertSettings
 	bool bIdleVariety = true;    // now and then: a look, a few nods, a brow raise; mostly still
 	bool bEndWithSound = true;   // finish the alert when its sound ends (Artdeck holds every alert ~10-16 s)
 	float IdleSpeed = 0.6f;      // his ask Nov 29: idle too jerky -> Artdeck's idle animation + our looks/nods slowed
+	bool bSantaHat = true;       // his ask Nov 30: our own Santa hat on his head (he may swap in a Fab one later)
 
 	// test alert inputs (also remembered)
 	FString TestName = TEXT("TestViewer");
@@ -310,6 +311,13 @@ private:
 	void PoseTick(float Now, float Dt);
 	void OnBonesFinalized(TWeakObjectPtr<USkeletalMeshComponent> Comp);
 	TSharedPtr<FLeoPoseData> Pose;
+
+	// ---------------- Santa hat (his ask Nov 30): built in code, pinned to Head_M of the sitting, sign and sax meshes
+	void HatTick();
+	void HatBuild();
+	TArray<TWeakObjectPtr<class UProceduralMeshComponent>> Hats;
+	TArray<TWeakObjectPtr<USkeletalMeshComponent>> HatOwners;
+	int32 HatGen = -1;
 
 	// ---------------- full names: Artdeck shortens names before they reach its queue ("THISISAVERYLO-"), so we
 	// pass TwiWorks' sub/cheer events through ourselves, note the full name, and hand them on unchanged.
