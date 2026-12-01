@@ -5,6 +5,7 @@
 #include "LeopardToolsSubsystem.h"
 
 #include "Async/Async.h"
+#include "ProceduralMeshComponent.h"
 #include "AudioDevice.h"
 #include "Sound/SoundSubmix.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -418,6 +419,15 @@ void ULeopardToolsSubsystem::TestReport(float Now, const FString& FrameFile, con
 		}
 	}
 	J += TEXT("]");
+
+	// neon frame colour (his rule Nov 30 (4): same as the sign text) - analyze.py compares it with text 0's colour
+	{
+		FLinearColor NC(-1.f, -1.f, -1.f);
+		const bool bNeonVis = NeonTube.IsValid() && NeonTube->IsVisible();
+		if (NeonTubeMID) NeonTubeMID->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Color")), NC);
+		const FColor N8 = NC.R < 0.f ? FColor::Black : NC.ToFColor(false);
+		J += FString::Printf(TEXT(",\"neonVis\":%d,\"neonCol\":\"%02X%02X%02X\""), bNeonVis ? 1 : 0, N8.R, N8.G, N8.B);
+	}
 
 	// meshes + key bones
 	J += TEXT(",\"meshes\":[");

@@ -292,6 +292,7 @@ private:
 	void SpawnConfetti(const FVector& At, int32 N, const FLinearColor& Main);
 	FVector AlertAnchor() const;
 	FLinearColor AlertColor() const;
+	FLinearColor SignWordsColor() const;   // the sign's words = the neon frame (his rule Nov 30)
 	TWeakObjectPtr<UInstancedStaticMeshComponent> FxISM;
 	TArray<FLeoParticle> Particles;
 	float NextSparkle = 0.f;

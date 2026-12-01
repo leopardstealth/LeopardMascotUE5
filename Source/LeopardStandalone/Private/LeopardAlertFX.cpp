@@ -626,6 +626,11 @@ void ULeopardToolsSubsystem::OnAlertEnd(float Now)
 	LogLine(FString::Printf(TEXT("Alert end after %.1f s"), Now - AlertStart));
 }
 
+FLinearColor ULeopardToolsSubsystem::SignWordsColor() const
+{
+	return FMath::Lerp(AlertColor(), FLinearColor::White, 0.15f);
+}
+
 FLinearColor ULeopardToolsSubsystem::AlertColor() const
 {
 	switch (Current.Kind)
@@ -1302,7 +1307,7 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 			switch (i)
 			{
 			case 0: L = Col; break;
-			case 1: L = FMath::Lerp(Col, FLinearColor::White, 0.15f); break;
+			case 1: L = SignWordsColor(); break;   // the sign's words; the neon frame uses the same colour
 			default: L = FMath::Lerp(Col, FLinearColor::White, 0.45f); break;   // lid: lighter core so it reads on the blue lid
 			}
 			Want = L.ToFColor(false);   // text vertex colour is read as linear: no sRGB step (that washed it toward lavender)
@@ -1871,7 +1876,8 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 			const FVector P = NX.TransformPosition(FVector(1.5f, 0.f, -0.5f * NeonH));
 			const float Rad = FMath::Max(10.f, (float)NX.TransformVector(FVector(0.f, NeonW, 0.f)).Size() * 1.1f);
 			const float L = NeonLightLevel;
-			UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("SignLight"), FLinearColor(L, L, L, 0.f));
+			const FLinearColor NC = SignWordsColor();   // light has the frame's (= the words') colour
+			UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("SignLight"), FLinearColor(L * NC.R, L * NC.G, L * NC.B, 0.f));
 			UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("SignLightPos"), FLinearColor(P.X, P.Y, P.Z, Rad));
 			LastNeonLight = L;
 		}
@@ -2927,8 +2933,19 @@ void ULeopardToolsSubsystem::NeonPlace(const FTransform& Rel, float W, float H)
 		T->SetMaterial(0, NeonTubeMID);
 		G->SetMaterial(0, NeonHaloMID);
 	}
-	if (NeonTubeMID) NeonTubeMID->SetScalarParameterValue(TEXT("Glow"), Settings.SignTube);
+	// x0.25: slider 3 (default) = tube renders the words' colour (measured: emissive 3 burned to near white f1d1f8,
+	// 1 = d8a3e9, letters c282dc); higher still goes brighter / whiter
+	if (NeonTubeMID) NeonTubeMID->SetScalarParameterValue(TEXT("Glow"), Settings.SignTube * 0.25f);
 	if (NeonHaloMID) NeonHaloMID->SetScalarParameterValue(TEXT("Glow"), Settings.SignGlow);
+	// his rule (Nov 30 (4)): the neon frame is the same colour as the sign's words
+	const FLinearColor NC = SignWordsColor();
+	for (UMaterialInstanceDynamic* M : { NeonTubeMID, NeonHaloMID })
+	{
+		if (!M) continue;
+		FLinearColor Have;
+		M->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Color")), Have);
+		if (!Have.Equals(NC, 1e-3f)) M->SetVectorParameterValue(TEXT("Color"), NC);
+	}
 	for (UProceduralMeshComponent* C : { T, G })
 	{
 		if (!C->GetRelativeTransform().Equals(Rel, 1e-4f)) C->SetRelativeTransform(Rel);
