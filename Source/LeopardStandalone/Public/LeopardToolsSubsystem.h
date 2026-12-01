@@ -51,6 +51,11 @@ struct FLeopardAlertSettings
 	float IdleSpeed = 0.6f;      // his ask Nov 29: idle too jerky -> Artdeck's idle animation + our looks/nods slowed
 	bool bSantaHat = true;       // his ask Nov 30: our own Santa hat on his head (he may swap in a Fab one later)
 	bool bNeonFrame = true;      // his ask Nov 30 (2): sign frame = glowing white neon tube with round corners
+	// his ask Nov 30 (3): sliders for the sign's neon glow and for where his hands hold the sign
+	float SignGlow = 0.35f;      // soft glow around the tube (strength)
+	float SignGlowSize = 0.55f;  // how far that glow reaches (board units; the tube is 0.17 thick)
+	float SignTube = 3.f;        // brightness of the tube itself
+	float HandInset = 0.f;       // 0 = hands on the bottom corners, higher = further in toward the middle
 
 	// test alert inputs (also remembered)
 	FString TestName = TEXT("TestViewer");

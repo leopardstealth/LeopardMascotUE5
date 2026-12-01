@@ -31,6 +31,7 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SSpinBox.h"
+#include "Widgets/Input/SSlider.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Styling/CoreStyle.h"
@@ -141,6 +142,10 @@ void ULeopardToolsSubsystem::LoadSettings()
 	GConfig->GetFloat(GSection, TEXT("IdleSpeed"), S.IdleSpeed, Ini);
 	GConfig->GetBool(GSection, TEXT("SantaHat"), S.bSantaHat, Ini);
 	GConfig->GetBool(GSection, TEXT("NeonFrame"), S.bNeonFrame, Ini);
+	GConfig->GetFloat(GSection, TEXT("SignGlow"), S.SignGlow, Ini);
+	GConfig->GetFloat(GSection, TEXT("SignGlowSize"), S.SignGlowSize, Ini);
+	GConfig->GetFloat(GSection, TEXT("SignTube"), S.SignTube, Ini);
+	GConfig->GetFloat(GSection, TEXT("HandInset"), S.HandInset, Ini);
 	S.IdleSpeed = FMath::Clamp(S.IdleSpeed, 0.3f, 1.f);
 	GConfig->GetString(GSection, TEXT("TestName"), S.TestName, Ini);
 	GConfig->GetInt(GSection, TEXT("Tier"), S.Tier, Ini);
@@ -177,6 +182,10 @@ void ULeopardToolsSubsystem::SaveSettings()
 	GConfig->SetFloat(GSection, TEXT("IdleSpeed"), S.IdleSpeed, Ini);
 	GConfig->SetBool(GSection, TEXT("SantaHat"), S.bSantaHat, Ini);
 	GConfig->SetBool(GSection, TEXT("NeonFrame"), S.bNeonFrame, Ini);
+	GConfig->SetFloat(GSection, TEXT("SignGlow"), S.SignGlow, Ini);
+	GConfig->SetFloat(GSection, TEXT("SignGlowSize"), S.SignGlowSize, Ini);
+	GConfig->SetFloat(GSection, TEXT("SignTube"), S.SignTube, Ini);
+	GConfig->SetFloat(GSection, TEXT("HandInset"), S.HandInset, Ini);
 	GConfig->SetString(GSection, TEXT("TestName"), *S.TestName, Ini);
 	GConfig->SetInt(GSection, TEXT("Tier"), S.Tier, Ini);
 	GConfig->SetInt(GSection, TEXT("Months"), S.Months, Ini);
@@ -562,6 +571,26 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 			[ SNew(STextBlock).Text(FText::FromString(Label)).Font(Font(11)) ]
 		];
 	};
+	// his ask Nov 30 (3): real sliders (drag), value shown beside them, saved when let go
+	auto Slider = [WeakThis, Font](const FString& Label, float FLeopardAlertSettings::* Field, float Min, float Max, float Step)
+	{
+		return SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+			[ SNew(SBox).WidthOverride(230) [ SNew(STextBlock).Text(FText::FromString(Label)).Font(Font(11)) ] ]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+			[
+				SNew(SBox).WidthOverride(200)
+				[
+					SNew(SSlider).MinValue(Min).MaxValue(Max).StepSize(Step)
+					.Value_Lambda([WeakThis, Field]() { return WeakThis.IsValid() ? WeakThis->Settings.*Field : 0.f; })
+					.OnValueChanged_Lambda([WeakThis, Field](float V) { if (WeakThis.IsValid()) { WeakThis->Settings.*Field = V; } })
+					.OnMouseCaptureEnd_Lambda([WeakThis]() { if (WeakThis.IsValid()) { WeakThis->SaveSettings(); } })
+					.OnControllerCaptureEnd_Lambda([WeakThis]() { if (WeakThis.IsValid()) { WeakThis->SaveSettings(); } })
+				]
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(8, 0, 0, 0)
+			[ SNew(STextBlock).Font(Font(11)).Text_Lambda([WeakThis, Field]() { return FText::FromString(FString::Printf(TEXT("%.2f"), WeakThis.IsValid() ? WeakThis->Settings.*Field : 0.f)); }) ];
+	};
 	auto IntField = [WeakThis, Font](const FString& Label, int32 FLeopardAlertSettings::* Field, int32 Min, int32 Max)
 	{
 		return SNew(SHorizontalBox)
@@ -735,6 +764,10 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("End each alert when its sound ends"), &FLeopardAlertSettings::bEndWithSound) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Santa hat"), &FLeopardAlertSettings::bSantaHat) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Neon tube sign frame"), &FLeopardAlertSettings::bNeonFrame) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Slider(TEXT("Sign neon: glow strength"), &FLeopardAlertSettings::SignGlow, 0.f, 1.5f, 0.05f) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Slider(TEXT("Sign neon: glow size"), &FLeopardAlertSettings::SignGlowSize, 0.25f, 1.5f, 0.05f) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Slider(TEXT("Sign neon: tube brightness"), &FLeopardAlertSettings::SignTube, 0.5f, 8.f, 0.1f) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Slider(TEXT("Hands on sign: corners (0) -> middle"), &FLeopardAlertSettings::HandInset, -0.4f, 3.f, 0.05f) ]
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
 						[
 							SNew(SHorizontalBox)

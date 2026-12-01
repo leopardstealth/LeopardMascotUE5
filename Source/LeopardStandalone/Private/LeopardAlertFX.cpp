@@ -940,13 +940,11 @@ static float GCornerIn = -0.6f;  // grip point this far in from the frame's oute
 static float GGripXHat = -0.55f;
 static float GripX() { return GHatOn ? GGripXHat : GGripX; }
 static float HandFwd() { return GripX() - GGripX; }
-static float CornerIn() { return GCornerIn; }
+static float GHandInset = 0.f;   // F12 slider (his ask Nov 30 (3)): hands this far in from the corners
+static float CornerIn() { return GCornerIn + GHandInset; }
 // his ask Nov 30 (2): sign frame = glowing white neon tube with round corners, a little light on him
 static float GNeonR = 0.17f;      // tube radius (board units; the old frame border was 0.4)
-static float GNeonCorner = 0.75f; // corner radius
-static float GNeonGlow = 3.f;     // tube brightness
-static float GNeonHalo = 0.35f;   // soft glow around it
-static float GNeonHaloR = 0.55f;  // how far the soft glow reaches
+static float GNeonCorner = 0.75f; // corner radius (glow strength / size and tube brightness: F12 sliders, Settings.SignGlow...)
 static float GNeonLight = 0.12f;  // light from the frame onto him (x Alert light setting)
 static float GSignGrow = 2.0f;   // his note Nov 30: text enlarged until it almost reaches the sign / lid edges (at most this x)
 static float GLidGrow = 1.7f;    // one line on the lid (the name)
@@ -1075,9 +1073,6 @@ void LeoSetDebug2(const FString& Key, float V)
 	else if (Key == TEXT("gripx")) GGripX = V;
 	else if (Key == TEXT("neonr")) GNeonR = V;
 	else if (Key == TEXT("neoncorner")) GNeonCorner = V;
-	else if (Key == TEXT("neonglow")) GNeonGlow = V;
-	else if (Key == TEXT("neonhalo")) GNeonHalo = V;
-	else if (Key == TEXT("neonhalor")) GNeonHaloR = V;
 	else if (Key == TEXT("neonlight")) GNeonLight = V;
 	else if (Key == TEXT("grippad")) GGripPad = V;
 	else if (Key == TEXT("cornerin")) GCornerIn = V;
@@ -1179,6 +1174,7 @@ void ULeopardToolsSubsystem::SignFlightTick(float Now)
 
 void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 {
+	GHandInset = FMath::Clamp(Settings.HandInset, -0.4f, 3.f);
 	const FLeopardAlertSettings& S = Settings;
 	const bool bFx = S.bTextFX && bAlertRunning && bAlertShown;
 	const FLinearColor Col = AlertColor();
@@ -2914,7 +2910,9 @@ void ULeopardToolsSubsystem::NeonPlace(const FTransform& Rel, float W, float H)
 	const bool bOn = Settings.bNeonFrame && T && G;
 	if (!bOn) { NeonShow(false); return; }
 	for (UStaticMeshComponent* C : { BoardFrame.Get(), BoardOutline.Get() }) { if (C && C->IsVisible()) C->SetVisibility(false); }
-	const FVector4 Key(FMath::RoundToFloat(W * 200.f), FMath::RoundToFloat(H * 200.f), GNeonR * 1000.f + GNeonCorner, GNeonHaloR);
+	// F12 sliders (his ask Nov 30 (3)): glow strength / size, tube brightness
+	const float HaloR = FMath::Max(GNeonR + 0.05f, Settings.SignGlowSize);
+	const FVector4 Key(FMath::RoundToFloat(W * 200.f), FMath::RoundToFloat(H * 200.f), GNeonR * 1000.f + GNeonCorner, FMath::RoundToFloat(HaloR * 200.f));
 	if (Key != NeonBuiltKey)
 	{
 		NeonBuiltKey = Key;
@@ -2923,14 +2921,14 @@ void ULeopardToolsSubsystem::NeonPlace(const FTransform& Rel, float W, float H)
 		const float Rc = FMath::Clamp(GNeonCorner, GNeonR * 1.5f, FMath::Min(A, B) * 0.95f);
 		FHatPart Tube, Halo;
 		NeonRing(Tube, A, B, Rc, GNeonR);
-		NeonRing(Halo, A, B, Rc, GNeonHaloR);
+		NeonRing(Halo, A, B, Rc, HaloR);
 		T->CreateMeshSection_LinearColor(0, Tube.V, Tube.T, Tube.N, Tube.UV, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
 		G->CreateMeshSection_LinearColor(0, Halo.V, Halo.T, Halo.N, Halo.UV, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
 		T->SetMaterial(0, NeonTubeMID);
 		G->SetMaterial(0, NeonHaloMID);
 	}
-	if (NeonTubeMID) NeonTubeMID->SetScalarParameterValue(TEXT("Glow"), GNeonGlow);
-	if (NeonHaloMID) NeonHaloMID->SetScalarParameterValue(TEXT("Glow"), GNeonHalo);
+	if (NeonTubeMID) NeonTubeMID->SetScalarParameterValue(TEXT("Glow"), Settings.SignTube);
+	if (NeonHaloMID) NeonHaloMID->SetScalarParameterValue(TEXT("Glow"), Settings.SignGlow);
 	for (UProceduralMeshComponent* C : { T, G })
 	{
 		if (!C->GetRelativeTransform().Equals(Rel, 1e-4f)) C->SetRelativeTransform(Rel);
