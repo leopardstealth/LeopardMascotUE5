@@ -267,6 +267,7 @@ bool ULeopardToolsSubsystem::TestRunStep(const FString& Line, float Now)
 		else if (K == TEXT("bloom")) S.Bloom = V;
 		else if (K == TEXT("ghostfloat")) S.bGhostFloat = B;
 		else if (K == TEXT("flipalpha")) S.bFlipAlpha = B;
+		else if (K == TEXT("glowalpha")) S.bGlowAlpha = B;
 		else if (K == TEXT("endwithsound")) S.bEndWithSound = B;
 		ApplySettings();
 		return true;

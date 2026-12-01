@@ -24,6 +24,7 @@ struct FLeopardAlertSettings
 {
 	bool bTransparent = false;   // hide the green backdrop (OBS Game Capture + "Allow Transparency")
 	bool bFlipAlpha = true;      // UE's alpha reaches OBS inverted; flip it back (post-process material)
+	bool bGlowAlpha = true;      // glow over the transparent background counts as coverage (his report Nov 30)
 	float Brightness = 0.f;      // extra exposure in stops, transparent mode only
 	bool bBounceLight = false;   // Lumen GI: off = no green bounce onto the mascot
 	bool bReflections = false;   // Lumen reflections

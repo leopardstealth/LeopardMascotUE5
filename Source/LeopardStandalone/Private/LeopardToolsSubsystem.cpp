@@ -1,6 +1,7 @@
 #include "LeopardToolsSubsystem.h"
 
 #include "CineCameraActor.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "CineCameraComponent.h"
 #include "Engine/StaticMeshActor.h"
 #include "Components/StaticMeshComponent.h"
@@ -120,6 +121,7 @@ void ULeopardToolsSubsystem::LoadSettings()
 	const FString& Ini = GGameUserSettingsIni;
 	GConfig->GetBool(GSection, TEXT("Transparent"), S.bTransparent, Ini);
 	GConfig->GetBool(GSection, TEXT("FlipAlpha"), S.bFlipAlpha, Ini);
+	GConfig->GetBool(GSection, TEXT("GlowAlpha"), S.bGlowAlpha, Ini);
 	GConfig->GetFloat(GSection, TEXT("Brightness"), S.Brightness, Ini);
 	bHaveBias = GConfig->GetFloat(GSection, TEXT("ExposureBias"), ExposureBias, Ini);
 	GConfig->GetBool(GSection, TEXT("BounceLight"), S.bBounceLight, Ini);
@@ -160,6 +162,7 @@ void ULeopardToolsSubsystem::SaveSettings()
 	const FString& Ini = GGameUserSettingsIni;
 	GConfig->SetBool(GSection, TEXT("Transparent"), S.bTransparent, Ini);
 	GConfig->SetBool(GSection, TEXT("FlipAlpha"), S.bFlipAlpha, Ini);
+	GConfig->SetBool(GSection, TEXT("GlowAlpha"), S.bGlowAlpha, Ini);
 	GConfig->SetFloat(GSection, TEXT("Brightness"), S.Brightness, Ini);
 	if (bHaveBias) { GConfig->SetFloat(GSection, TEXT("ExposureBias"), ExposureBias, Ini); }
 	GConfig->SetBool(GSection, TEXT("BounceLight"), S.bBounceLight, Ini);
@@ -272,6 +275,24 @@ void ULeopardToolsSubsystem::ApplySettings()
 			if (WB.Object && WB.Object->GetName().Contains(TEXT("LeopardAlphaFlip")))
 			{
 				WB.Weight = (bShowTransparent && S.bFlipAlpha) ? 1.f : 0.f;
+				// his report Nov 30: glow over the transparent background was invisible in OBS -> the material now
+				// counts glow brightness as coverage (GlowAlpha 1); the F12 switch sets 0 = the old output
+				UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(WB.Object);
+				if (!MID)
+				{
+					if (UMaterialInterface* Base = Cast<UMaterialInterface>(WB.Object))
+					{
+						MID = UMaterialInstanceDynamic::Create(Base, Cam);
+						WB.Object = MID;
+					}
+				}
+				if (MID)
+				{
+					const float Want = S.bGlowAlpha ? 1.f : 0.f;
+					float Have = -1.f;
+					MID->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("GlowAlpha")), Have);
+					if (Have != Want) MID->SetScalarParameterValue(TEXT("GlowAlpha"), Want);
+				}
 			}
 		}
 
@@ -704,6 +725,7 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 4) [ Heading(TEXT("Settings (saved automatically)")) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Transparent background (OBS: Game Capture + Allow Transparency)"), &FLeopardAlertSettings::bTransparent) ]
 						+ SVerticalBox::Slot().AutoHeight().Padding(20, 0, 0, 0) [ Toggle(TEXT("Flip transparency (untick if the mascot turns see-through)"), &FLeopardAlertSettings::bFlipAlpha) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(20, 0, 0, 0) [ Toggle(TEXT("Glow shows over the transparent background"), &FLeopardAlertSettings::bGlowAlpha) ]
 						+ SVerticalBox::Slot().AutoHeight().Padding(20, 4, 0, 4)
 						[
 							SNew(SHorizontalBox)
