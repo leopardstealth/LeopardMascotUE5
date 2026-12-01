@@ -111,6 +111,8 @@ static float GHatFlop = 1.f;     // how far the tip droops
 static int32 GHatGen = 0;        // bumped when a tunable changes -> rebuild
 static float GHatSignBack = 1.8f;  // sign pose: hat pushed this far back on his head (band behind the board)
 static float GHatSignTilt = 12.f;  // sign pose: and leaning this much further back
+static float GHatNear = 0.15f;   // his rule Dec 1: hat only goes back once the sign is near his head: it then slides back over
+static float GHatFar = 7.5f;     // GHatNear s once the board centre is within GHatFar of Head_M (mesh units; held = ~5.3..6)
 static bool GHatOn = false;      // hat showing (set by HatTick)
 
 static const float GTransDur = 0.45f;
@@ -140,6 +142,8 @@ void LeoSetDebug(const FString& Key, float V)
 	else if (Key == TEXT("hatflop")) { GHatFlop = V; ++GHatGen; }
 	else if (Key == TEXT("hatsignback")) { GHatSignBack = V; ++GHatGen; }
 	else if (Key == TEXT("hatsigntilt")) { GHatSignTilt = V; ++GHatGen; }
+	else if (Key == TEXT("hatnear")) GHatNear = V;
+	else if (Key == TEXT("hatfar")) GHatFar = V;
 }
 
 // ================================================================ helpers
@@ -2785,9 +2789,16 @@ void ULeopardToolsSubsystem::HatBuild()
 	UMaterialInterface* RedBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_RedPants.MI_Cellshaded_RedPants"));
 	UMaterialInterface* WhiteBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_EyesWhite.MI_Cellshaded_EyesWhite"));
 	UMaterialInterface* LineMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_EyesBlack.MI_Cellshaded_EyesBlack"));
-	FHatGeo G, GSign;
+	FHatGeo G;
 	HatMakeGeometry(G);
-	HatMakeGeometry(GSign, GHatSignBack, GHatSignTilt);
+	// his rule Dec 1: the sign-pose hat starts where it always sits and only slides back as the sign comes near his head.
+	// The pushed-back hat is a rigid move of the normal one (brim origin + tilt), so it's a component transform blended in HatTick.
+	const FVector On(0.f, GHatY, GHatZ), Ob(0.f, GHatY - GHatSignBack, GHatZ);
+	const FQuat Qy(FVector(0, 1, 0), FMath::DegreesToRadians(GHatRoll));
+	const FQuat Qn = FQuat(FVector(1, 0, 0), FMath::DegreesToRadians(GHatTilt)) * Qy;
+	const FQuat Qb = FQuat(FVector(1, 0, 0), FMath::DegreesToRadians(GHatTilt + GHatSignTilt)) * Qy;
+	const FTransform BackComp = FTransform(FQuat::Identity, -On) * FTransform(Qb * Qn.Inverse()) * FTransform(FQuat::Identity, Ob);
+	SignHatIdx = INDEX_NONE;
 	int32 Made = 0;
 	for (USkeletalMeshComponent* M : { BaseMesh.Get(), SignMesh.Get(), SaxMesh.Get() })
 	{
@@ -2822,7 +2833,12 @@ void ULeopardToolsSubsystem::HatBuild()
 			}
 		};
 		const FLinearColor Red(0.42f, 0.012f, 0.014f), White(0.86f, 0.86f, 0.86f);
-		const FHatGeo& Use = (M == SignMesh.Get()) ? GSign : G;
+		const FHatGeo& Use = G;
+		if (M == SignMesh.Get())
+		{
+			SignHatIdx = Hats.Num();
+			SignHatBack = HeadRef * BackComp * HeadRef.Inverse();   // in Head_M space: head -> comp, push back, comp -> head
+		}
 		Section(0, Use.Red, RedBase, &Red);
 		Section(1, Use.White, WhiteBase, &White);
 		if (GHatLine > 0.f) Section(2, Use.Line, LineMat, nullptr);
@@ -2850,6 +2866,21 @@ void ULeopardToolsSubsystem::HatTick()
 		if (!H) continue;
 		const bool bOn = Settings.bSantaHat && M && M->IsVisible() && !M->bHiddenInGame;
 		if (H->IsVisible() != bOn) H->SetVisibility(bOn);
+		if (i == SignHatIdx && M)
+		{
+			// how near the sign is to his head (board centre to Head_M, in mesh units); no sign showing = far away
+			HatSignDist = -1.f;
+			UStaticMeshComponent* Bd = BoardInner.Get();
+			if (Bd && Bd->IsVisible())
+				HatSignDist = FVector::Dist(Bd->GetComponentLocation(), M->GetSocketLocation(TEXT("Head_M"))) / FMath::Max(1e-3f, M->GetComponentScale().X);
+			const float Want = (HatSignDist >= 0.f && HatSignDist < GHatFar) ? 1.f : 0.f;
+			// slides back over GHatNear s once the sign is close; sign gone / away: back to normal over 0.3 s
+			const float Dt = GetWorld()->GetDeltaSeconds();
+			HatBackW = Want > HatBackW ? FMath::Min(Want, HatBackW + Dt / FMath::Max(0.01f, GHatNear)) : FMath::Max(Want, HatBackW - Dt / 0.3f);
+			FTransform T;
+			T.Blend(FTransform::Identity, SignHatBack, FMath::SmoothStep(0.f, 1.f, HatBackW));
+			if (!H->GetRelativeTransform().Equals(T, 1e-4f)) H->SetRelativeTransform(T);
+		}
 	}
 }
 // ================================================================ neon tube sign frame (his ask Nov 30 (2))

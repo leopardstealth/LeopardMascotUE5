@@ -333,7 +333,11 @@ private:
 	void NeonShow(bool bOn);
 	TWeakObjectPtr<class UProceduralMeshComponent> NeonTube, NeonHalo;
 	TWeakObjectPtr<class UProceduralMeshComponent> NeonMask;   // hidden: glow shape into custom stencil 77 (alpha mask)
-	float NeonPanelGap = 0.f;      // test log: panel edge vs tube inner edge (< 0 = panel under the tube, no gap)
+	int32 SignHatIdx = INDEX_NONE;   // which Hats[] entry rides the sign mesh
+	FTransform SignHatBack;          // that hat pushed back (Head_M space); blended in by how near the sign is
+	float HatBackW = 0.f;            // 0 = normal spot, 1 = fully back
+	float HatSignDist = -1.f;        // board centre to head, mesh units (-1 = no sign)
+	float NeonPanelGap = 0.f;     // test log: panel edge vs tube inner edge (< 0 = panel under the tube, no gap)
 	float NeonPanelCorner = 0.f;   // test log: room left at the panel's corners inside the tube (> 0 = corner hidden)
 	UMaterialInstanceDynamic* NeonTubeMID = nullptr;
 	UMaterialInstanceDynamic* NeonHaloMID = nullptr;
