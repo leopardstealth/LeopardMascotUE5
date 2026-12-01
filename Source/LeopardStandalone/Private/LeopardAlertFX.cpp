@@ -2910,6 +2910,7 @@ void ULeopardToolsSubsystem::XmasBuild()
 	UMaterialInterface* XJacket = Load(TEXT("MI_Xmas_Jacket"));
 	UMaterialInterface* XShirt = Load(TEXT("MI_Xmas_Shirt"));
 	UMaterialInterface* XSkin = Load(TEXT("MI_Xmas_Skin"));
+	UMaterialInterface* XPants = Load(TEXT("MI_Xmas_Pants"));   // his ask Dec 1 (2): green pants
 	UMaterialInterface* WhiteBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_EyesWhite.MI_Cellshaded_EyesWhite"));
 	UMaterialInterface* LineMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_EyesBlack.MI_Cellshaded_EyesBlack"));
 	const bool bFirst = XmasSwaps.Num() == 0;
@@ -2919,7 +2920,7 @@ void ULeopardToolsSubsystem::XmasBuild()
 		if (!M || !M->GetSkinnedAsset()) continue;
 		if (bFirst)
 		{
-			const TPair<const TCHAR*, UMaterialInterface*> Want[] = { { TEXT("Jacket"), XJacket }, { TEXT("shirt"), XShirt }, { TEXT("Skin"), XSkin } };
+			const TPair<const TCHAR*, UMaterialInterface*> Want[] = { { TEXT("Jacket"), XJacket }, { TEXT("shirt"), XShirt }, { TEXT("Skin"), XSkin }, { TEXT("Pants_red"), XPants } };
 			for (const auto& W : Want)
 			{
 				const int32 Slot = M->GetMaterialIndex(FName(W.Key));
@@ -3003,8 +3004,8 @@ void ULeopardToolsSubsystem::XmasBuild()
 		}
 	}
 	bXmasBuilt = true;
-	LogLine(FString::Printf(TEXT("Christmas outfit: %d slot swaps (jacket=%d shirt=%d skin=%d), %d fur cuffs, cuff z %.2f r %.2f tube %.2f"),
-		XmasSwaps.Num(), XJacket != nullptr, XShirt != nullptr, XSkin != nullptr, NCuff, GCuffZ, GCuffR, GCuffTube));
+	LogLine(FString::Printf(TEXT("Christmas outfit: %d slot swaps (jacket=%d shirt=%d skin=%d pants=%d), %d fur cuffs, cuff z %.2f r %.2f tube %.2f"),
+		XmasSwaps.Num(), XJacket != nullptr, XShirt != nullptr, XSkin != nullptr, XPants != nullptr, NCuff, GCuffZ, GCuffR, GCuffTube));
 }
 
 void ULeopardToolsSubsystem::XmasTick()
