@@ -332,6 +332,7 @@ private:
 	void NeonPlace(const FTransform& Rel, float W, float H);
 	void NeonShow(bool bOn);
 	TWeakObjectPtr<class UProceduralMeshComponent> NeonTube, NeonHalo;
+	TWeakObjectPtr<class UProceduralMeshComponent> NeonMask;   // hidden: glow shape into custom stencil 77 (alpha mask)
 	UMaterialInstanceDynamic* NeonTubeMID = nullptr;
 	UMaterialInstanceDynamic* NeonHaloMID = nullptr;
 	float NeonW = 0.f, NeonH = 0.f;          // centreline size built

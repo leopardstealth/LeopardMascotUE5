@@ -27,6 +27,7 @@
 #include "Sound/AudioSettings.h"
 #include "UObject/UObjectIterator.h"
 #include "ProceduralMeshComponent.h"
+#include "HAL/IConsoleManager.h"
 #include "AnimationRuntime.h"
 
 // confetti from the case + case growth (his ask Nov 30); test scripts tune them with "dbg <key> <value>"
@@ -2897,6 +2898,17 @@ void ULeopardToolsSubsystem::NeonSetup(AActor* A, USkeletalMeshComponent* SM, FN
 	};
 	NeonTube = Make(TEXT("LeopardNeonTube"));
 	NeonHalo = Make(TEXT("LeopardNeonHalo"));
+	// his report Nov 30 (2): the transparency glow rule must only touch the neon glow (not confetti / background specks).
+	// This copy of the glow shape never draws on screen; it only marks custom stencil 77, which M_LeopardAlphaFlip reads.
+	NeonMask = Make(TEXT("LeopardNeonMask"));
+	NeonMask->SetRenderInMainPass(false);
+	NeonMask->SetRenderInDepthPass(false);
+	NeonMask->SetRenderCustomDepth(true);
+	NeonMask->SetCustomDepthStencilValue(77);
+	if (IConsoleVariable* CV = IConsoleManager::Get().FindConsoleVariable(TEXT("r.CustomDepth")))
+	{
+		if (CV->GetInt() < 3) CV->Set(3, ECVF_SetByCode);   // 3 = custom depth with stencil
+	}
 	NeonTubeMID = UMaterialInstanceDynamic::Create(TubeMat, NeonTube.Get());
 	NeonHaloMID = UMaterialInstanceDynamic::Create(HaloMat, NeonHalo.Get());
 	KeepAlive.Add(NeonTubeMID);
@@ -2906,7 +2918,7 @@ void ULeopardToolsSubsystem::NeonSetup(AActor* A, USkeletalMeshComponent* SM, FN
 
 void ULeopardToolsSubsystem::NeonShow(bool bOn)
 {
-	for (UProceduralMeshComponent* C : { NeonTube.Get(), NeonHalo.Get() }) { if (C && C->IsVisible() != bOn) C->SetVisibility(bOn); }
+	for (UProceduralMeshComponent* C : { NeonTube.Get(), NeonHalo.Get(), NeonMask.Get() }) { if (C && C->IsVisible() != bOn) C->SetVisibility(bOn); }
 }
 
 void ULeopardToolsSubsystem::NeonPlace(const FTransform& Rel, float W, float H)
@@ -2932,6 +2944,11 @@ void ULeopardToolsSubsystem::NeonPlace(const FTransform& Rel, float W, float H)
 		G->CreateMeshSection_LinearColor(0, Halo.V, Halo.T, Halo.N, Halo.UV, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
 		T->SetMaterial(0, NeonTubeMID);
 		G->SetMaterial(0, NeonHaloMID);
+		if (UProceduralMeshComponent* Mk = NeonMask.Get())
+		{
+			Mk->CreateMeshSection_LinearColor(0, Halo.V, Halo.T, Halo.N, Halo.UV, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+			Mk->SetMaterial(0, NeonTubeMID);   // opaque; only drawn into the stencil pass
+		}
 	}
 	// x0.25: slider 3 (default) = tube renders the words' colour (measured: emissive 3 burned to near white f1d1f8,
 	// 1 = d8a3e9, letters c282dc); higher still goes brighter / whiter
@@ -2946,9 +2963,9 @@ void ULeopardToolsSubsystem::NeonPlace(const FTransform& Rel, float W, float H)
 		M->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Color")), Have);
 		if (!Have.Equals(NC, 1e-3f)) M->SetVectorParameterValue(TEXT("Color"), NC);
 	}
-	for (UProceduralMeshComponent* C : { T, G })
+	for (UProceduralMeshComponent* C : { T, G, NeonMask.Get() })
 	{
-		if (!C->GetRelativeTransform().Equals(Rel, 1e-4f)) C->SetRelativeTransform(Rel);
+		if (C && !C->GetRelativeTransform().Equals(Rel, 1e-4f)) C->SetRelativeTransform(Rel);
 	}
 	NeonShow(true);
 }
