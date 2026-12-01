@@ -108,6 +108,8 @@ static float GHatSize = 1.f;     // overall size
 static float GHatLine = 0.09f;   // black outline width (component units)
 static float GHatFlop = 1.f;     // how far the tip droops
 static int32 GHatGen = 0;        // bumped when a tunable changes -> rebuild
+static float GHatSignBack = 1.8f;  // sign pose: hat pushed this far back on his head (band behind the board)
+static float GHatSignTilt = 12.f;  // sign pose: and leaning this much further back
 static bool GHatOn = false;      // hat showing (set by HatTick)
 
 static const float GTransDur = 0.45f;
@@ -135,6 +137,8 @@ void LeoSetDebug(const FString& Key, float V)
 	else if (Key == TEXT("hatsize")) { GHatSize = FMath::Max(0.3f, V); ++GHatGen; }
 	else if (Key == TEXT("hatline")) { GHatLine = FMath::Max(0.f, V); ++GHatGen; }
 	else if (Key == TEXT("hatflop")) { GHatFlop = V; ++GHatGen; }
+	else if (Key == TEXT("hatsignback")) { GHatSignBack = V; ++GHatGen; }
+	else if (Key == TEXT("hatsigntilt")) { GHatSignTilt = V; ++GHatGen; }
 }
 
 // ================================================================ helpers
@@ -908,6 +912,7 @@ void ULeopardToolsSubsystem::SetupSignAndTexts()
 	BoardInner = MakePiece(TEXT("LeopardBoardInner"), MatIn);
 	BoardOutline = MakePiece(TEXT("LeopardBoardOutline"), MatLine ? MatLine : MatOut);
 	BoardInnerW = GDefInner;
+	NeonSetup(A, SM, Socket);
 
 	// hide Artdeck's board (material slots 0 = Frame_inner1, 1 = Frame) on the sign and its outline
 	TArray<USceneComponent*> Kids;
@@ -929,11 +934,20 @@ static float GGripX = -0.55f;    // board face behind the fingers
 static float GGripPad = 1.4f;    // board reaches this far past each hand
 static float GCornerIn = -0.6f;  // grip point this far in from the frame's outer edge; his ask Nov 30: hands on the OUTSIDE edge
                                  // (0.7 had the fingers over the board) -> negative = outside the frame
-// with the Santa hat on the sign sat in the hat's band (band drawn over the words): board 1.45 further toward the camera,
-// grip 0.6 further out so the hands stay on its outside edge (tested c65/c66, Nov 30)
-static float GGripXHat = 0.9f, GCornerInHat = -1.2f;
+// Santa hat vs sign: moving the board 1.45 toward the camera (build 18) left his hands off its border (his rule Nov 30 (2):
+// hands touch the border) and his arms can't reach that far forward (2 units short, c69). So the board stays where it was
+// and the hat is pushed back on his head while he holds the sign (GHatSignBack/Tilt). GGripXHat kept for tests only.
+static float GGripXHat = -0.55f;
 static float GripX() { return GHatOn ? GGripXHat : GGripX; }
-static float CornerIn() { return GHatOn ? GCornerInHat : GCornerIn; }
+static float HandFwd() { return GripX() - GGripX; }
+static float CornerIn() { return GCornerIn; }
+// his ask Nov 30 (2): sign frame = glowing white neon tube with round corners, a little light on him
+static float GNeonR = 0.17f;      // tube radius (board units; the old frame border was 0.4)
+static float GNeonCorner = 0.75f; // corner radius
+static float GNeonGlow = 3.f;     // tube brightness
+static float GNeonHalo = 0.35f;   // soft glow around it
+static float GNeonHaloR = 0.55f;  // how far the soft glow reaches
+static float GNeonLight = 0.12f;  // light from the frame onto him (x Alert light setting)
 static float GSignGrow = 2.0f;   // his note Nov 30: text enlarged until it almost reaches the sign / lid edges (at most this x)
 static float GLidGrow = 1.7f;    // one line on the lid (the name)
 static float GLidGrow2 = 1.1f;   // two lines on the lid (sax alerts: name + amount)
@@ -1059,8 +1073,12 @@ void LeoSetDebug2(const FString& Key, float V)
 	if (Key == TEXT("gript")) GGripT = V;
 	else if (Key == TEXT("gripz")) GGripZ = V;
 	else if (Key == TEXT("gripx")) GGripX = V;
-	else if (Key == TEXT("gripxhat")) GGripXHat = V;
-	else if (Key == TEXT("cornerinhat")) GCornerInHat = V;
+	else if (Key == TEXT("neonr")) GNeonR = V;
+	else if (Key == TEXT("neoncorner")) GNeonCorner = V;
+	else if (Key == TEXT("neonglow")) GNeonGlow = V;
+	else if (Key == TEXT("neonhalo")) GNeonHalo = V;
+	else if (Key == TEXT("neonhalor")) GNeonHaloR = V;
+	else if (Key == TEXT("neonlight")) GNeonLight = V;
 	else if (Key == TEXT("grippad")) GGripPad = V;
 	else if (Key == TEXT("cornerin")) GCornerIn = V;
 	else if (Key == TEXT("ik")) GIKMax = V;
@@ -1139,6 +1157,7 @@ void ULeopardToolsSubsystem::SignFlightTick(float Now)
 		if (SignFlight == 2)
 		{
 			for (UStaticMeshComponent* C : { BoardFrame.Get(), BoardInner.Get(), BoardOutline.Get() }) { if (C) C->SetVisibility(false); }
+			NeonShow(false);
 		}
 		SignFlight = 0;
 		Pv->SetRelativeTransform(FTransform::Identity);
@@ -1408,7 +1427,7 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 				const FVector RC = BoardF.InverseTransformPosition(NameW.InverseTransformPosition(SignReachC[Side]));
 				const FVector RG = BoardF.InverseTransformPosition(Side == 0 ? GL : GR);
 				const float RL = SignReachL[Side] * GReachUse / Sc;
-				const float D2 = RL * RL - FMath::Square(RG.X - RC.X) - FMath::Square(RC.Z);
+				const float D2 = RL * RL - FMath::Square(RG.X + HandFwd() - RC.X) - FMath::Square(RC.Z);
 				if (D2 <= 0.f) { MaxHalf = FMath::Min(MaxHalf, FMath::Abs(RG.Y)); continue; }
 				const float Out = RG.Y < 0.f ? -(RC.Y - FMath::Sqrt(D2)) : RC.Y + FMath::Sqrt(D2);
 				ReachDbg[Side] = FVector(RC.X - RG.X, RC.Y, RC.Z) * Sc;
@@ -1439,8 +1458,8 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		// hands to the bottom corners: grip targets on the board's bottom line, just in from each outer edge
 		{
 			const float Half = 0.5f * BoardInnerW + GBorder - CornerIn();
-			const FVector TLo = NameW.TransformPosition(BoardF.TransformPosition(FVector(Lo.X - OX, -Half, 0.f)));
-			const FVector THi = NameW.TransformPosition(BoardF.TransformPosition(FVector(Hi.X - OX, Half, 0.f)));
+			const FVector TLo = NameW.TransformPosition(BoardF.TransformPosition(FVector(Lo.X - OX + HandFwd(), -Half, 0.f)));
+			const FVector THi = NameW.TransformPosition(BoardF.TransformPosition(FVector(Hi.X - OX + HandFwd(), Half, 0.f)));
 			const bool bLLo = GL.Y < GR.Y;
 			SignIKTarget[0] = bLLo ? TLo : THi;
 			SignIKTarget[1] = bLLo ? THi : TLo;
@@ -1487,6 +1506,7 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		Place(BoardFrame.Get(), -0.25f, 0.4f, BoardInnerW + 2 * GBorder, InH + 2 * GBorder);
 		Place(BoardInner.Get(), 0.f, 0.02f, BoardInnerW, InH);
 		Place(BoardOutline.Get(), -0.35f, 0.4f, BoardInnerW + 2 * GBorder + 0.3f, InH + 2 * GBorder + 0.3f);
+		NeonPlace(FTransform(FQuat::Identity, FVector(GripX(), 0.f, InCZ)) * BoardF * UserTextRel, BoardInnerW + 2.f * (GBorder - GNeonR), InH + 2.f * (GBorder - GNeonR));   // tube's outer edge = the old frame's (his hands grip it there)
 		if (UStaticMeshComponent* In = BoardInner.Get())
 		{
 			UMaterialInterface* WantMat = (bFx && BoardMatDark) ? BoardMatDark : BoardMatIn;
@@ -1497,10 +1517,13 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 	{
 		SignIKWeight = 0.f;
 		for (UStaticMeshComponent* C : { BoardFrame.Get(), BoardInner.Get(), BoardOutline.Get() }) { if (C && C->IsVisible()) C->SetVisibility(false); }
+		NeonShow(false);
 	}
 	else if (!bSignShown && SignFlight == 2)
 	{
-		for (UStaticMeshComponent* C : { BoardFrame.Get(), BoardInner.Get(), BoardOutline.Get() }) { if (C && !C->IsVisible()) C->SetVisibility(true); }
+		const bool bNeonOn = Settings.bNeonFrame && NeonTube.IsValid();
+		for (UStaticMeshComponent* C : { BoardFrame.Get(), BoardInner.Get(), BoardOutline.Get() }) { if (C && !C->IsVisible() && !(bNeonOn && C != BoardInner.Get())) C->SetVisibility(true); }
+		NeonShow(bNeonOn);
 	}
 	SignFlightTick(Now);
 
@@ -1838,6 +1861,24 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 		UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("AlertLight"), FLinearColor(L.R, L.G, L.B, 0.f));
 		UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("AlertLightPos"), FLinearColor(LightPos.X, LightPos.Y, LightPos.Z, 80.f));
 		LastLight = Env;
+	}
+	// ---- light from the neon sign frame (his ask Nov 30 (2)): small, white, from just in front of the frame's bottom edge
+	{
+		UProceduralMeshComponent* NT = NeonTube.Get();
+		const bool bOn = NT && NT->IsVisible() && S.bNeonFrame;
+		const float Want = bOn ? GNeonLight * FMath::Clamp(S.LightStrength, 0.f, 3.f) : 0.f;
+		NeonLightLevel = FMath::FInterpTo(NeonLightLevel, Want, Dt, 6.f);
+		if (NeonLightLevel < 0.002f && Want <= 0.f) NeonLightLevel = 0.f;
+		if (MPC && (NeonLightLevel > 0.f || LastNeonLight != 0.f))
+		{
+			const FTransform NX = NT ? NT->GetComponentTransform() : FTransform::Identity;
+			const FVector P = NX.TransformPosition(FVector(1.5f, 0.f, -0.5f * NeonH));
+			const float Rad = FMath::Max(10.f, (float)NX.TransformVector(FVector(0.f, NeonW, 0.f)).Size() * 1.1f);
+			const float L = NeonLightLevel;
+			UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("SignLight"), FLinearColor(L, L, L, 0.f));
+			UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), MPC, TEXT("SignLightPos"), FLinearColor(P.X, P.Y, P.Z, Rad));
+			LastNeonLight = L;
+		}
 	}
 
 	// ---- neon glow: bloom on bright pixels only while the neon text is up
@@ -2611,12 +2652,12 @@ static void HatNormalize(TArray<FVector>& N) { for (FVector& n : N) n = n.GetSaf
 
 struct FHatGeo { FHatPart Red, White, Line; };
 
-static void HatMakeGeometry(FHatGeo& G)
+static void HatMakeGeometry(FHatGeo& G, float Back = 0.f, float ExtraTilt = 0.f)
 {
 	const float S = GHatSize;
 	// hat frame in the rest pose: origin = brim centre, Z = hat axis (leans back by Tilt, to his left by Roll)
-	const FVector O(0.f, GHatY, GHatZ);
-	const FQuat Q = FQuat(FVector(1, 0, 0), FMath::DegreesToRadians(GHatTilt)) * FQuat(FVector(0, 1, 0), FMath::DegreesToRadians(GHatRoll));
+	const FVector O(0.f, GHatY - Back, GHatZ);
+	const FQuat Q = FQuat(FVector(1, 0, 0), FMath::DegreesToRadians(GHatTilt + ExtraTilt)) * FQuat(FVector(0, 1, 0), FMath::DegreesToRadians(GHatRoll));
 	auto ToComp = [&](const FVector& L) { return O + Q.RotateVector(L * S); };
 	auto DirComp = [&](const FVector& L) { return Q.RotateVector(L).GetSafeNormal(); };
 	// his head at brim height: half width 3.55, half depth 2.65 (measured from the mesh)
@@ -2730,8 +2771,9 @@ void ULeopardToolsSubsystem::HatBuild()
 	UMaterialInterface* RedBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_RedPants.MI_Cellshaded_RedPants"));
 	UMaterialInterface* WhiteBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_EyesWhite.MI_Cellshaded_EyesWhite"));
 	UMaterialInterface* LineMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_EyesBlack.MI_Cellshaded_EyesBlack"));
-	FHatGeo G;
+	FHatGeo G, GSign;
 	HatMakeGeometry(G);
+	HatMakeGeometry(GSign, GHatSignBack, GHatSignTilt);
 	int32 Made = 0;
 	for (USkeletalMeshComponent* M : { BaseMesh.Get(), SignMesh.Get(), SaxMesh.Get() })
 	{
@@ -2766,9 +2808,10 @@ void ULeopardToolsSubsystem::HatBuild()
 			}
 		};
 		const FLinearColor Red(0.42f, 0.012f, 0.014f), White(0.86f, 0.86f, 0.86f);
-		Section(0, G.Red, RedBase, &Red);
-		Section(1, G.White, WhiteBase, &White);
-		if (GHatLine > 0.f) Section(2, G.Line, LineMat, nullptr);
+		const FHatGeo& Use = (M == SignMesh.Get()) ? GSign : G;
+		Section(0, Use.Red, RedBase, &Red);
+		Section(1, Use.White, WhiteBase, &White);
+		if (GHatLine > 0.f) Section(2, Use.Line, LineMat, nullptr);
 		H->SetVisibility(false);
 		Hats.Add(H);
 		HatOwners.Add(M);
@@ -2794,4 +2837,103 @@ void ULeopardToolsSubsystem::HatTick()
 		const bool bOn = Settings.bSantaHat && M && M->IsVisible() && !M->bHiddenInGame;
 		if (H->IsVisible() != bOn) H->SetVisibility(bOn);
 	}
+}
+// ================================================================ neon tube sign frame (his ask Nov 30 (2))
+// "neon tubing cylinder shaped glowing white with curved corners", a little light like the lid's neon. A round tube along a
+// rounded rectangle around the board (board units: Y across, Z up, X toward the camera), a soft additive glow shell
+// around it, and a small white light from it onto him (MPC SignLight, read by the cel shader).
+namespace
+{
+static void NeonRing(FHatPart& P, float A, float B, float Rc, float R)
+{
+	const int32 NC = 12, NS = 16;
+	TArray<FVector2D> Path, Out;   // centreline points + outward normals in the board plane (Y, Z)
+	const FVector2D Cs[4] = { FVector2D(A - Rc, B - Rc), FVector2D(-(A - Rc), B - Rc), FVector2D(-(A - Rc), -(B - Rc)), FVector2D(A - Rc, -(B - Rc)) };
+	for (int32 c = 0; c < 4; ++c)
+	{
+		for (int32 i = 0; i <= NC; ++i)
+		{
+			const float Ang = HALF_PI * (c + (float)i / NC);
+			const FVector2D D(FMath::Cos(Ang), FMath::Sin(Ang));
+			Path.Add(Cs[c] + D * Rc);
+			Out.Add(D);
+		}
+	}
+	TArray<FVector> Pts, Nrm;
+	for (int32 k = 0; k < Path.Num(); ++k)
+	{
+		for (int32 s = 0; s < NS; ++s)
+		{
+			const float Ph = 2.f * PI * s / NS;
+			const FVector N = FVector(0.f, Out[k].X, Out[k].Y) * FMath::Cos(Ph) + FVector(1.f, 0.f, 0.f) * FMath::Sin(Ph);
+			Pts.Add(FVector(0.f, Path[k].X, Path[k].Y) + N * R);
+			Nrm.Add(N);
+		}
+	}
+	HatGrid(P, Pts, Nrm, Path.Num(), NS, true);
+	HatFixWinding(P, false);
+}
+}
+
+void ULeopardToolsSubsystem::NeonSetup(AActor* A, USkeletalMeshComponent* SM, FName Socket)
+{
+	UMaterialInterface* TubeMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/LeopardTools/M_NeonTube.M_NeonTube"));
+	UMaterialInterface* HaloMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/LeopardTools/M_NeonHalo.M_NeonHalo"));
+	if (!A || !TubeMat || !HaloMat) { LogLine(FString::Printf(TEXT("Neon frame: missing tube=%d halo=%d"), TubeMat != nullptr, HaloMat != nullptr)); return; }
+	auto Make = [&](const TCHAR* Name) -> UProceduralMeshComponent*
+	{
+		UProceduralMeshComponent* C = NewObject<UProceduralMeshComponent>(A, Name);
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetCastShadow(false);
+		C->bUseAsyncCooking = false;
+		if (SignPivot.IsValid()) C->SetupAttachment(SignPivot.Get());
+		else if (SM) C->SetupAttachment(SM, Socket);
+		C->RegisterComponent();
+		A->AddInstanceComponent(C);
+		C->SetVisibility(false);
+		return C;
+	};
+	NeonTube = Make(TEXT("LeopardNeonTube"));
+	NeonHalo = Make(TEXT("LeopardNeonHalo"));
+	NeonTubeMID = UMaterialInstanceDynamic::Create(TubeMat, NeonTube.Get());
+	NeonHaloMID = UMaterialInstanceDynamic::Create(HaloMat, NeonHalo.Get());
+	KeepAlive.Add(NeonTubeMID);
+	KeepAlive.Add(NeonHaloMID);
+	LogLine(TEXT("Neon frame: ready"));
+}
+
+void ULeopardToolsSubsystem::NeonShow(bool bOn)
+{
+	for (UProceduralMeshComponent* C : { NeonTube.Get(), NeonHalo.Get() }) { if (C && C->IsVisible() != bOn) C->SetVisibility(bOn); }
+}
+
+void ULeopardToolsSubsystem::NeonPlace(const FTransform& Rel, float W, float H)
+{
+	UProceduralMeshComponent* T = NeonTube.Get();
+	UProceduralMeshComponent* G = NeonHalo.Get();
+	const bool bOn = Settings.bNeonFrame && T && G;
+	if (!bOn) { NeonShow(false); return; }
+	for (UStaticMeshComponent* C : { BoardFrame.Get(), BoardOutline.Get() }) { if (C && C->IsVisible()) C->SetVisibility(false); }
+	const FVector4 Key(FMath::RoundToFloat(W * 200.f), FMath::RoundToFloat(H * 200.f), GNeonR * 1000.f + GNeonCorner, GNeonHaloR);
+	if (Key != NeonBuiltKey)
+	{
+		NeonBuiltKey = Key;
+		NeonW = W; NeonH = H;
+		const float A = 0.5f * W, B = 0.5f * H;
+		const float Rc = FMath::Clamp(GNeonCorner, GNeonR * 1.5f, FMath::Min(A, B) * 0.95f);
+		FHatPart Tube, Halo;
+		NeonRing(Tube, A, B, Rc, GNeonR);
+		NeonRing(Halo, A, B, Rc, GNeonHaloR);
+		T->CreateMeshSection_LinearColor(0, Tube.V, Tube.T, Tube.N, Tube.UV, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+		G->CreateMeshSection_LinearColor(0, Halo.V, Halo.T, Halo.N, Halo.UV, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+		T->SetMaterial(0, NeonTubeMID);
+		G->SetMaterial(0, NeonHaloMID);
+	}
+	if (NeonTubeMID) NeonTubeMID->SetScalarParameterValue(TEXT("Glow"), GNeonGlow);
+	if (NeonHaloMID) NeonHaloMID->SetScalarParameterValue(TEXT("Glow"), GNeonHalo);
+	for (UProceduralMeshComponent* C : { T, G })
+	{
+		if (!C->GetRelativeTransform().Equals(Rel, 1e-4f)) C->SetRelativeTransform(Rel);
+	}
+	NeonShow(true);
 }

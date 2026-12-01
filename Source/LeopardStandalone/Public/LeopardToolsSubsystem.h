@@ -50,6 +50,7 @@ struct FLeopardAlertSettings
 	bool bEndWithSound = true;   // finish the alert when its sound ends (Artdeck holds every alert ~10-16 s)
 	float IdleSpeed = 0.6f;      // his ask Nov 29: idle too jerky -> Artdeck's idle animation + our looks/nods slowed
 	bool bSantaHat = true;       // his ask Nov 30: our own Santa hat on his head (he may swap in a Fab one later)
+	bool bNeonFrame = true;      // his ask Nov 30 (2): sign frame = glowing white neon tube with round corners
 
 	// test alert inputs (also remembered)
 	FString TestName = TEXT("TestViewer");
@@ -318,6 +319,17 @@ private:
 	TArray<TWeakObjectPtr<class UProceduralMeshComponent>> Hats;
 	TArray<TWeakObjectPtr<USkeletalMeshComponent>> HatOwners;
 	int32 HatGen = -1;
+
+	// ---------------- neon tube sign frame (his ask Nov 30 (2))
+	void NeonSetup(AActor* A, USkeletalMeshComponent* SM, FName Socket);
+	void NeonPlace(const FTransform& Rel, float W, float H);
+	void NeonShow(bool bOn);
+	TWeakObjectPtr<class UProceduralMeshComponent> NeonTube, NeonHalo;
+	UMaterialInstanceDynamic* NeonTubeMID = nullptr;
+	UMaterialInstanceDynamic* NeonHaloMID = nullptr;
+	float NeonW = 0.f, NeonH = 0.f;          // centreline size built
+	FVector4 NeonBuiltKey = FVector4(-1, -1, -1, -1);
+	float NeonLightLevel = 0.f, LastNeonLight = 0.f;
 
 	// ---------------- full names: Artdeck shortens names before they reach its queue ("THISISAVERYLO-"), so we
 	// pass TwiWorks' sub/cheer events through ourselves, note the full name, and hand them on unchanged.
