@@ -114,6 +114,12 @@ static float GHatSignTilt = 12.f;  // sign pose: and leaning this much further b
 static float GHatNear = 0.15f;   // his rule Dec 1: hat only goes back once the sign is near his head: it then slides back over
 static float GHatFar = 7.5f;     // GHatNear s once the board centre is within GHatFar of Head_M (mesh units; held = ~5.3..6)
 static bool GHatOn = false;      // hat showing (set by HatTick)
+// Christmas outfit (his ask Dec 1): fur cuff on each shin at the boot top (rest-pose units; shin 1.0..1.9, ~0.62 x 0.6 radius;
+// MI_Xmas_* paint the boot brown below rest height 1.5)
+static float GCuffZ = 1.55f;     // cuff centre height
+static float GCuffR = 0.72f;     // ring radius (shin ~0.62)
+static float GCuffTube = 0.21f;  // fur thickness
+static int32 GXmasGen = 0;
 
 static const float GTransDur = 0.45f;
 
@@ -144,6 +150,9 @@ void LeoSetDebug(const FString& Key, float V)
 	else if (Key == TEXT("hatsigntilt")) { GHatSignTilt = V; ++GHatGen; }
 	else if (Key == TEXT("hatnear")) GHatNear = V;
 	else if (Key == TEXT("hatfar")) GHatFar = V;
+	else if (Key == TEXT("cuffz")) { GCuffZ = V; ++GXmasGen; }
+	else if (Key == TEXT("cuffr")) { GCuffR = V; ++GXmasGen; }
+	else if (Key == TEXT("cufftube")) { GCuffTube = V; ++GXmasGen; }
 }
 
 // ================================================================ helpers
@@ -242,6 +251,7 @@ void ULeopardToolsSubsystem::Tick(float DeltaTime)
 	FxTick(Now, Dt);
 	PoseTick(Now, Dt);
 	HatTick();
+	XmasTick();
 	SaxTick(Now);
 	if (bTest) TestTick(Now);
 }
@@ -2883,6 +2893,150 @@ void ULeopardToolsSubsystem::HatTick()
 		}
 	}
 }
+// ================================================================ Christmas outfit (his ask Dec 1, his picture)
+// "make the character's jacket be red with snowflakes ... give the character brown Santa boots with white fur at the top".
+// Materials: MI_Xmas_Jacket (red + white 6-arm snowflakes glued to the rest pose), MI_Xmas_Shirt / MI_Xmas_Skin (his shoes
+// live in the shirt slot and his shins in the skin slot: both brown below rest height 1.5 = the boot). Fur: a fluffy white
+// ring with a black outline round each shin at the boot top, pinned to Knee_L / Knee_R of each of his three meshes.
+void ULeopardToolsSubsystem::XmasBuild()
+{
+	for (TWeakObjectPtr<UProceduralMeshComponent>& C : Cuffs) { if (C.IsValid()) C->DestroyComponent(); }
+	Cuffs.Reset();
+	CuffOwners.Reset();
+	AActor* A = SignActor.Get();
+	if (!A) return;
+	const TCHAR* Dir = TEXT("/Game/LeopardTools/");
+	auto Load = [&](const TCHAR* N) { UMaterialInterface* M = LoadObject<UMaterialInterface>(nullptr, *FString::Printf(TEXT("%s%s.%s"), Dir, N, N)); if (M) KeepAlive.Add(M); return M; };
+	UMaterialInterface* XJacket = Load(TEXT("MI_Xmas_Jacket"));
+	UMaterialInterface* XShirt = Load(TEXT("MI_Xmas_Shirt"));
+	UMaterialInterface* XSkin = Load(TEXT("MI_Xmas_Skin"));
+	UMaterialInterface* WhiteBase = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_EyesWhite.MI_Cellshaded_EyesWhite"));
+	UMaterialInterface* LineMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/MiniLep/Materials/MI_Cellshaded_EyesBlack.MI_Cellshaded_EyesBlack"));
+	const bool bFirst = XmasSwaps.Num() == 0;
+	int32 NSwap = 0, NCuff = 0;
+	for (USkeletalMeshComponent* M : { BaseMesh.Get(), SignMesh.Get(), SaxMesh.Get() })
+	{
+		if (!M || !M->GetSkinnedAsset()) continue;
+		if (bFirst)
+		{
+			const TPair<const TCHAR*, UMaterialInterface*> Want[] = { { TEXT("Jacket"), XJacket }, { TEXT("shirt"), XShirt }, { TEXT("Skin"), XSkin } };
+			for (const auto& W : Want)
+			{
+				const int32 Slot = M->GetMaterialIndex(FName(W.Key));
+				if (Slot == INDEX_NONE || !W.Value) continue;
+				FXmasSwap S; S.M = M; S.Slot = Slot; S.Orig = M->GetMaterial(Slot); S.Xmas = W.Value;
+				if (S.Orig) KeepAlive.Add(S.Orig);
+				XmasSwaps.Add(S);
+				++NSwap;
+			}
+		}
+		// fur cuffs: torus round each shin (rest pose), shin axis from Knee to Ankle
+		const FReferenceSkeleton& RS = M->GetSkinnedAsset()->GetRefSkeleton();
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const int32 KB = RS.FindBoneIndex(Side == 0 ? TEXT("Knee_L") : TEXT("Knee_R"));
+			const int32 AB = RS.FindBoneIndex(Side == 0 ? TEXT("Ankle_L") : TEXT("Ankle_R"));
+			if (KB == INDEX_NONE || AB == INDEX_NONE) continue;
+			const FTransform KneeRef = FAnimationRuntime::GetComponentSpaceTransformRefPose(RS, KB);
+			const FVector K = KneeRef.GetLocation(), An = FAnimationRuntime::GetComponentSpaceTransformRefPose(RS, AB).GetLocation();
+			const FVector Ax = (K - An).GetSafeNormal();
+			// the shin mesh is centred slightly in front of the bone line (measured: x +-3.0, y 0.03 at z 1.5)
+			const float T = FMath::Clamp((K.Z - GCuffZ) / FMath::Max(0.01f, K.Z - An.Z), 0.f, 1.f);
+			FVector Ctr = FMath::Lerp(K, An, T);
+			Ctr.X = FMath::Sign(K.X) * 3.0f; Ctr.Y = 0.03f;
+			const FVector U = FVector::CrossProduct(Ax, FVector(0, 0, 1)).IsNearlyZero() ? FVector(1, 0, 0) : FVector::CrossProduct(FVector(0, 1, 0), Ax).GetSafeNormal();
+			const FVector Vv = FVector::CrossProduct(Ax, U).GetSafeNormal();
+			FHatPart Fur, Line;
+			{
+				const int32 NA = 40, NB = 12;
+				TArray<FVector> Pts, Nrm;
+				for (int32 a = 0; a < NA; ++a)
+				{
+					const float Ang = 2.f * PI * a / NA;
+					const FVector Rad = U * FMath::Cos(Ang) + Vv * FMath::Sin(Ang);
+					const FVector C0 = Ctr + Rad * GCuffR;
+					for (int32 b = 0; b < NB; ++b)
+					{
+						const float Bt = 2.f * PI * b / NB;
+						const FVector D = Rad * FMath::Cos(Bt) + Ax * FMath::Sin(Bt);
+						const float Fluff = 1.f + 0.08f * FMath::Sin(9.f * Ang + Side) * FMath::Cos(3.f * Bt + Ang) + 0.05f * FMath::Sin(17.f * Ang + 1.f);
+						Pts.Add(C0 + D * GCuffTube * Fluff);
+						Nrm.Add(D);
+					}
+				}
+				HatGrid(Fur, Pts, Nrm, NA, NB, true);
+				HatNormalize(Fur.N);
+				HatFixWinding(Fur, false);
+				for (int32 i = 0; i < Fur.V.Num(); ++i) { Line.V.Add(Fur.V[i] + Fur.N[i] * GHatLine * 0.8f); Line.N.Add(Fur.N[i]); Line.UV.Add(Fur.UV[i]); }
+				Line.T = Fur.T;
+				HatFixWinding(Line, true);
+				for (FVector& n : Line.N) n = -n;
+			}
+			UProceduralMeshComponent* H = NewObject<UProceduralMeshComponent>(A, *FString::Printf(TEXT("LeopardFurCuff_%s_%d"), *M->GetName(), Side));
+			H->SetupAttachment(M, RS.GetBoneName(KB));
+			H->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			H->SetCastShadow(false);
+			H->bUseAsyncCooking = false;
+			H->RegisterComponent();
+			A->AddInstanceComponent(H);
+			auto Section = [&](int32 Idx, const FHatPart& P, UMaterialInterface* Mat, bool bWhite)
+			{
+				TArray<FVector> V, N;
+				for (const FVector& v : P.V) V.Add(KneeRef.InverseTransformPosition(v));
+				for (const FVector& n : P.N) N.Add(KneeRef.InverseTransformVectorNoScale(n).GetSafeNormal());
+				H->CreateMeshSection_LinearColor(Idx, V, P.T, N, P.UV, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+				if (!Mat) return;
+				if (bWhite)
+				{
+					UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(Mat, H);
+					MID->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.86f, 0.86f, 0.86f));
+					H->SetMaterial(Idx, MID);
+				}
+				else H->SetMaterial(Idx, Mat);
+			};
+			Section(0, Fur, WhiteBase, true);
+			if (GHatLine > 0.f) Section(1, Line, LineMat, false);
+			H->SetVisibility(false);
+			Cuffs.Add(H);
+			CuffOwners.Add(M);
+			++NCuff;
+		}
+	}
+	bXmasBuilt = true;
+	LogLine(FString::Printf(TEXT("Christmas outfit: %d slot swaps (jacket=%d shirt=%d skin=%d), %d fur cuffs, cuff z %.2f r %.2f tube %.2f"),
+		XmasSwaps.Num(), XJacket != nullptr, XShirt != nullptr, XSkin != nullptr, NCuff, GCuffZ, GCuffR, GCuffTube));
+}
+
+void ULeopardToolsSubsystem::XmasTick()
+{
+	if (!bXmasBuilt || XmasGen != GXmasGen)
+	{
+		if (!SignActor.IsValid() || !BaseMesh.IsValid()) return;
+		XmasGen = GXmasGen;
+		XmasBuild();
+	}
+	const bool bOn = Settings.bXmasOutfit;
+	XmasOnSlots = 0;
+	for (const FXmasSwap& S : XmasSwaps)
+	{
+		USkeletalMeshComponent* M = S.M.Get();
+		if (!M) continue;
+		UMaterialInterface* Want = bOn ? S.Xmas : S.Orig;
+		if (Want && M->GetMaterial(S.Slot) != Want) M->SetMaterial(S.Slot, Want);
+		if (M->GetMaterial(S.Slot) == S.Xmas) ++XmasOnSlots;
+	}
+	XmasCuffsVis = 0;
+	for (int32 i = 0; i < Cuffs.Num(); ++i)
+	{
+		UProceduralMeshComponent* C = Cuffs[i].Get();
+		USkeletalMeshComponent* M = CuffOwners.IsValidIndex(i) ? CuffOwners[i].Get() : nullptr;
+		if (!C) continue;
+		const bool bVis = bOn && M && M->IsVisible() && !M->bHiddenInGame;
+		if (C->IsVisible() != bVis) C->SetVisibility(bVis);
+		XmasCuffsVis += bVis ? 1 : 0;
+	}
+}
+
 // ================================================================ neon tube sign frame (his ask Nov 30 (2))
 // "neon tubing cylinder shaped glowing white with curved corners", a little light like the lid's neon. A round tube along a
 // rounded rectangle around the board (board units: Y across, Z up, X toward the camera), a soft additive glow shell

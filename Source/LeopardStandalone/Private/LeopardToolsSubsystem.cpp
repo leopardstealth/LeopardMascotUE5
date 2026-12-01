@@ -143,6 +143,7 @@ void ULeopardToolsSubsystem::LoadSettings()
 	GConfig->GetBool(GSection, TEXT("EndWithSound"), S.bEndWithSound, Ini);
 	GConfig->GetFloat(GSection, TEXT("IdleSpeed"), S.IdleSpeed, Ini);
 	GConfig->GetBool(GSection, TEXT("SantaHat"), S.bSantaHat, Ini);
+	GConfig->GetBool(GSection, TEXT("XmasOutfit"), S.bXmasOutfit, Ini);
 	GConfig->GetBool(GSection, TEXT("NeonFrame"), S.bNeonFrame, Ini);
 	GConfig->GetFloat(GSection, TEXT("SignGlow"), S.SignGlow, Ini);
 	GConfig->GetFloat(GSection, TEXT("SignGlowSize"), S.SignGlowSize, Ini);
@@ -184,6 +185,7 @@ void ULeopardToolsSubsystem::SaveSettings()
 	GConfig->SetBool(GSection, TEXT("EndWithSound"), S.bEndWithSound, Ini);
 	GConfig->SetFloat(GSection, TEXT("IdleSpeed"), S.IdleSpeed, Ini);
 	GConfig->SetBool(GSection, TEXT("SantaHat"), S.bSantaHat, Ini);
+	GConfig->SetBool(GSection, TEXT("XmasOutfit"), S.bXmasOutfit, Ini);
 	GConfig->SetBool(GSection, TEXT("NeonFrame"), S.bNeonFrame, Ini);
 	GConfig->SetFloat(GSection, TEXT("SignGlow"), S.SignGlow, Ini);
 	GConfig->SetFloat(GSection, TEXT("SignGlowSize"), S.SignGlowSize, Ini);
@@ -785,6 +787,7 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Idle variety (now and then a look, a few nods)"), &FLeopardAlertSettings::bIdleVariety) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("End each alert when its sound ends"), &FLeopardAlertSettings::bEndWithSound) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Santa hat"), &FLeopardAlertSettings::bSantaHat) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Christmas outfit (snowflake jacket, Santa boots)"), &FLeopardAlertSettings::bXmasOutfit) ]
 						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Neon tube sign frame"), &FLeopardAlertSettings::bNeonFrame) ]
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Slider(TEXT("Sign neon: glow strength"), &FLeopardAlertSettings::SignGlow, 0.f, 1.5f, 0.05f) ]
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Slider(TEXT("Sign neon: glow size"), &FLeopardAlertSettings::SignGlowSize, 0.25f, 1.5f, 0.05f) ]

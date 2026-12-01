@@ -51,6 +51,7 @@ struct FLeopardAlertSettings
 	bool bEndWithSound = true;   // finish the alert when its sound ends (Artdeck holds every alert ~10-16 s)
 	float IdleSpeed = 0.6f;      // his ask Nov 29: idle too jerky -> Artdeck's idle animation + our looks/nods slowed
 	bool bSantaHat = true;       // his ask Nov 30: our own Santa hat on his head (he may swap in a Fab one later)
+	bool bXmasOutfit = true;     // his ask Dec 1: red jacket with white snowflakes + brown Santa boots with white fur
 	bool bNeonFrame = true;      // his ask Nov 30 (2): sign frame = glowing white neon tube with round corners
 	// his ask Nov 30 (3): sliders for the sign's neon glow and for where his hands hold the sign
 	float SignGlow = 0.35f;      // soft glow around the tube (strength)
@@ -326,6 +327,19 @@ private:
 	TArray<TWeakObjectPtr<class UProceduralMeshComponent>> Hats;
 	TArray<TWeakObjectPtr<USkeletalMeshComponent>> HatOwners;
 	int32 HatGen = -1;
+
+	// ---------------- Christmas outfit (his ask Dec 1): jacket/shirt/skin slots -> MI_Xmas_* (snow jacket, boots painted
+	// below the ankle line) + white fur cuffs built in code on Knee_L/R of each mesh
+	void XmasTick();
+	void XmasBuild();
+	struct FXmasSwap { TWeakObjectPtr<USkeletalMeshComponent> M; int32 Slot; UMaterialInterface* Orig; UMaterialInterface* Xmas; };
+	TArray<FXmasSwap> XmasSwaps;
+	TArray<TWeakObjectPtr<class UProceduralMeshComponent>> Cuffs;
+	TArray<TWeakObjectPtr<USkeletalMeshComponent>> CuffOwners;
+	bool bXmasBuilt = false;
+	int32 XmasGen = -1;
+	int32 XmasOnSlots = 0;    // test log: slots wearing the Christmas materials right now
+	int32 XmasCuffsVis = 0;   // test log: fur cuffs showing
 
 	// ---------------- neon tube sign frame (his ask Nov 30 (2))
 	void NeonSetup(AActor* A, USkeletalMeshComponent* SM, FName Socket);

@@ -254,6 +254,7 @@ bool ULeopardToolsSubsystem::TestRunStep(const FString& Line, float Now)
 		else if (K == TEXT("neonglow")) S.NeonGlow = V;
 		else if (K == TEXT("sparkles")) S.bSparkles = B;
 		else if (K == TEXT("hat")) S.bSantaHat = B;
+		else if (K == TEXT("xmas")) S.bXmasOutfit = B;
 		else if (K == TEXT("neon")) S.bNeonFrame = B;
 		else if (K == TEXT("signglow")) S.SignGlow = V;
 		else if (K == TEXT("signglowsize")) S.SignGlowSize = V;
@@ -427,7 +428,7 @@ void ULeopardToolsSubsystem::TestReport(float Now, const FString& FrameFile, con
 		const bool bNeonVis = NeonTube.IsValid() && NeonTube->IsVisible();
 		if (NeonTubeMID) NeonTubeMID->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Color")), NC);
 		const FColor N8 = NC.R < 0.f ? FColor::Black : NC.ToFColor(false);
-		J += FString::Printf(TEXT(",\"neonVis\":%d,\"neonCol\":\"%02X%02X%02X\",\"neonGap\":%.3f,\"neonCorner\":%.3f,\"hatBack\":%.3f,\"hatDist\":%.2f"), bNeonVis ? 1 : 0, N8.R, N8.G, N8.B, NeonPanelGap, NeonPanelCorner, HatBackW, HatSignDist);
+		J += FString::Printf(TEXT(",\"neonVis\":%d,\"neonCol\":\"%02X%02X%02X\",\"neonGap\":%.3f,\"neonCorner\":%.3f,\"hatBack\":%.3f,\"hatDist\":%.2f,\"xmasOn\":%d,\"xmasSlots\":%d,\"xmasCuffs\":%d"), bNeonVis ? 1 : 0, N8.R, N8.G, N8.B, NeonPanelGap, NeonPanelCorner, HatBackW, HatSignDist, Settings.bXmasOutfit ? 1 : 0, XmasOnSlots, XmasCuffsVis);
 	}
 
 	// meshes + key bones
