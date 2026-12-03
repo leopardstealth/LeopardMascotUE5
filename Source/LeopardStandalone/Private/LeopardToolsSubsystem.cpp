@@ -88,7 +88,8 @@ void ULeopardToolsSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	Super::OnWorldBeginPlay(InWorld);
 	LoadSettings();
 	TestBegin();
-	if (!ViewExt.IsValid())
+	LoadLastAlert();
+if (!ViewExt.IsValid())
 	{
 		ViewExt = FSceneViewExtensions::NewExtension<FLeopardViewExt>();
 	}
@@ -707,6 +708,13 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 							+ SWrapBox::Slot() [ Button(TEXT("Gift 1 sub"), [](ULeopardToolsSubsystem* S) { S->SendGift(false); }) ]
 							+ SWrapBox::Slot() [ Button(TEXT("Gift bomb"), [](ULeopardToolsSubsystem* S) { S->SendGift(true); }) ]
 							+ SWrapBox::Slot() [ Button(TEXT("Cheer"), [](ULeopardToolsSubsystem* S) { S->SendCheer(); }) ]
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth() [ Button(TEXT("Replay latest alert"), [](ULeopardToolsSubsystem* S) { S->ReplayLast(); }) ]
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(8, 0, 0, 0)
+							[ SNew(STextBlock).Font(Font(11)).Text_Lambda([WeakThis]() { return FText::FromString(WeakThis.IsValid() ? WeakThis->ReplayLabel() : FString()); }) ]
 						]
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 2)
 						[ SNew(STextBlock).Text(LOCTEXT("Quick", "Quick tests (use the test name above)")).Font(Font(10)).ColorAndOpacity(FLinearColor(0.7f, 0.7f, 0.7f)) ]

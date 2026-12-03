@@ -156,6 +156,9 @@ void LeoSetDebug(const FString& Key, float V)
 }
 
 // ================================================================ helpers
+int32 GLeoWriteRetried = 0;   // test report: writes that had to wait and try again
+static FString GLeoLogPending, GLeoLogPath;
+static void LeoFlushLog();
 static FString NormName(const FString& In)
 {
 	FString Out;
@@ -225,8 +228,31 @@ void ULeopardToolsSubsystem::LogLine(const FString& Line) const
 	const UWorld* World = GetWorld();
 	const FString Stamp = FString::Printf(TEXT("[%s %.2f] "), *FDateTime::Now().ToString(TEXT("%H:%M:%S")), World ? World->GetTimeSeconds() : 0.f);
 	const FString Path = bTest ? TestOut / TEXT("alertfx.log") : FPaths::ProjectSavedDir() / TEXT("LeopardAlertFX.log");
-	FFileHelper::SaveStringToFile(Stamp + Line + LINE_TERMINATOR, *Path,
-		FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), FILEWRITE_Append);
+	// a write can fail for seconds while something else holds the file (test runs lost lines, Dec 3): lines wait and go
+	// out with the next write that works (FlushWrites tries again every half second)
+	GLeoLogPath = Path;
+	GLeoLogPending += Stamp + Line + LINE_TERMINATOR;
+	LeoFlushLog();
+}
+
+static void LeoFlushLog()
+{
+	if (GLeoLogPending.IsEmpty() || GLeoLogPath.IsEmpty()) return;
+	if (FFileHelper::SaveStringToFile(GLeoLogPending, *GLeoLogPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), FILEWRITE_Append))
+	{
+		GLeoLogPending.Reset();
+		return;
+	}
+	++GLeoWriteRetried;
+	if (GLeoLogPending.Len() > 200000) GLeoLogPending.RightInline(100000);   // never grow without end
+}
+
+void ULeopardToolsSubsystem::FlushWrites(float Now)
+{
+	if (Now < NextFlush) return;
+	NextFlush = Now + 0.5f;
+	LeoFlushLog();
+	if (bLastDirty) SaveLastAlert();
 }
 
 // ================================================================ tick
@@ -244,6 +270,7 @@ void ULeopardToolsSubsystem::Tick(float DeltaTime)
 	if (!bSceneFound) FindScene();
 	if (!bSceneFound) return;
 	HookTwitch(Now);
+	FlushWrites(Now);
 	TrackAlerts(Now);
 	SoundTick(Now);
 	GhostTick(Now);
@@ -526,7 +553,8 @@ void ULeopardToolsSubsystem::SoundTick(float Now)
 		}
 		bNextFromQueue = false;
 		bAlertShown = true;
-		AlertStart = Now;
+		RememberShown();
+AlertStart = Now;
 		GhostHop();
 		ConfettiAt = Now + 0.35f;
 		// his ask Nov 30: one shot per 5 gifted subs / per 500 bits (at least one), spread evenly over the alert
@@ -637,6 +665,16 @@ void ULeopardToolsSubsystem::ClockTick(float DeltaTime)
 void ULeopardToolsSubsystem::OnAlertEnd(float Now)
 {
 	bAlertRunning = false;
+	if (bReplayBombReset && Current.Kind == 4)
+	{
+		bReplayBombReset = false;
+		ALevelScriptActor* LSA = GetWorld()->GetLevelScriptActor();
+		if (LSA && RecentBombProp && RecentBombProp->GetPropertyValue_InContainer(LSA))
+		{
+			RecentBombProp->SetPropertyValue_InContainer(LSA, false);
+			LogLine(TEXT("Replayed gift bomb done: Artdeck's skip-next-gift flag cleared (no real follow-up gifts)"));
+		}
+	}
 	if (bAlertShown) AlertEnd = Now;   // a swallowed alert (gift after a bomb) leaves no light fade
 	LogLine(FString::Printf(TEXT("Alert end after %.1f s"), Now - AlertStart));
 }
@@ -668,6 +706,100 @@ FLinearColor ULeopardToolsSubsystem::AlertColor() const
 		}
 	default: return FLinearColor(1.f, 0.55f, 0.f);
 	}
+}
+
+// ================================================================ replay the latest alert (his ask Dec 3)
+FString ULeopardToolsSubsystem::FullNameOf(const FString& Name) const
+{
+	FString Stem = Name;
+	const bool bCut = Stem.RemoveFromEnd(TEXT("...")) || Stem.RemoveFromEnd(TEXT("…")) || Stem.RemoveFromEnd(TEXT("-"));
+	if (bCut && Stem.Len() >= 3)
+	{
+		for (int32 n = RecentNames.Num() - 1; n >= 0; --n)
+		{
+			if (RecentNames[n].Len() > Stem.Len() && RecentNames[n].StartsWith(Stem, ESearchCase::IgnoreCase)) return RecentNames[n];
+		}
+	}
+	return Name;
+}
+
+FString ULeopardToolsSubsystem::LastAlertFile() const
+{
+	return (bTest ? TestOut : FPaths::ProjectSavedDir()) / TEXT("LeopardLastAlert.txt");   // test runs never touch his
+}
+
+// called the moment an alert really appears: the front of Artdeck's queue is that alert (swallowed gifts never get here)
+void ULeopardToolsSubsystem::RememberShown()
+{
+	ALevelScriptActor* LSA = GetWorld()->GetLevelScriptActor();
+	if (!LSA || !QueueProp || !bHaveFront) return;
+	FScriptArrayHelper H(QueueProp, QueueProp->ContainerPtrToValuePtr<void>(LSA));
+	if (H.Num() == 0) return;
+	FString Item;
+	QueueProp->Inner->ExportTextItem_Direct(Item, H.GetRawPtr(0), nullptr, nullptr, PPF_None);
+	if (Item.IsEmpty()) return;
+	LastItem = Item;
+	LastKind = Current.Kind;
+	LastFullName = FullNameOf(Current.Name);
+	switch (Current.Kind)
+	{
+	case 2: LastDesc = FString::Printf(TEXT("%s, %d months"), *LastFullName, Current.Months); break;
+	case 3: LastDesc = FString::Printf(TEXT("%s, gifted a sub"), *LastFullName); break;
+	case 4: LastDesc = FString::Printf(TEXT("%s, %d gifted subs"), *LastFullName, Current.Count); break;
+	case 5: LastDesc = FString::Printf(TEXT("%s, %d bits"), *LastFullName, Current.Bits); break;
+	default: LastDesc = FString::Printf(TEXT("%s, new sub"), *LastFullName); break;
+	}
+	bLastDirty = true;
+	SaveLastAlert();
+}
+
+void ULeopardToolsSubsystem::SaveLastAlert()
+{
+	TArray<FString> Lines = { FString::FromInt(LastKind), LastFullName, LastDesc, LastItem };
+	if (FFileHelper::SaveStringArrayToFile(Lines, *LastAlertFile(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)) bLastDirty = false;
+	else ++GLeoWriteRetried;   // FlushWrites tries again in half a second
+}
+
+void ULeopardToolsSubsystem::LoadLastAlert()
+{
+	TArray<FString> Lines;
+	if (!FFileHelper::LoadFileToStringArray(Lines, *LastAlertFile()) || Lines.Num() < 4) return;
+	LastKind = FCString::Atoi(*Lines[0]);
+	LastFullName = Lines[1];
+	LastDesc = Lines[2];
+	LastItem = Lines[3];
+}
+
+int32 ULeopardToolsSubsystem::PendingWrites() const
+{
+	return (GLeoLogPending.IsEmpty() ? 0 : 1) + (bLastDirty ? 1 : 0);
+}
+
+FString ULeopardToolsSubsystem::ReplayLabel() const
+{
+	return LastItem.IsEmpty() ? FString(TEXT("Latest alert: none yet")) : TEXT("Latest alert: ") + LastDesc;
+}
+
+void ULeopardToolsSubsystem::ReplayLast()
+{
+	ALevelScriptActor* LSA = GetWorld() ? GetWorld()->GetLevelScriptActor() : nullptr;
+	if (LastItem.IsEmpty()) { LastAction = TEXT("No alert to replay yet"); return; }
+	if (!LSA || !QueueProp) { LastAction = TEXT("Can't replay: alert queue not found"); return; }
+	FScriptArrayHelper H(QueueProp, QueueProp->ContainerPtrToValuePtr<void>(LSA));
+	const bool bQueueWasEmpty = H.Num() == 0;
+	const int32 Idx = H.AddValue();
+	if (!QueueProp->Inner->ImportText_Direct(*LastItem, H.GetRawPtr(Idx), nullptr, PPF_None))
+	{
+		H.RemoveValues(Idx, 1);
+		LastAction = TEXT("Can't replay: saved alert unreadable");
+		LogLine(LastAction + TEXT(": ") + LastItem);
+		return;
+	}
+	NoteName(LastFullName);   // so a long name shows in full again, also after a restart
+	if (LastKind == 3) NoteMenuGift();   // a replayed single gift always shows, even right after a bomb
+	if (LastKind == 4 && bQueueWasEmpty && !bAlertRunning && RecentBombProp && !RecentBombProp->GetPropertyValue_InContainer(LSA)) bReplayBombReset = true;
+	LastAction = TEXT("Replaying: ") + LastDesc;
+	LogLine(LastAction);
 }
 
 // ================================================================ full names via TwiWorks pass-through
@@ -1233,18 +1365,8 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 			bWords = true;
 			FString Nm = FullName.TrimStartAndEnd();
 			// Artdeck's queue has long names cut ("THISISAVERYLO-"): the full one from the names we've seen
-			{
-				FString Stem = Nm;
-				const bool bCut = Stem.RemoveFromEnd(TEXT("...")) || Stem.RemoveFromEnd(TEXT("…")) || Stem.RemoveFromEnd(TEXT("-"));
-				if (bCut && Stem.Len() >= 3)
-				{
-					for (int32 n = RecentNames.Num() - 1; n >= 0; --n)
-					{
-						if (RecentNames[n].Len() > Stem.Len() && RecentNames[n].StartsWith(Stem, ESearchCase::IgnoreCase)) { Nm = RecentNames[n].ToUpper(); break; }
-					}
-				}
-			}
-			if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS")) Nm = GAnonWord.ToUpper();
+			Nm = FullNameOf(Nm).ToUpper();
+if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS")) Nm = GAnonWord.ToUpper();
 			auto Put = [&](int32 i, const FString& Str)
 			{
 				UTextRenderComponent* Tc = Texts[i].Comp.Get();

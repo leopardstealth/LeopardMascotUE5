@@ -34,6 +34,7 @@
 #include "UObject/UnrealType.h"
 
 static std::atomic<int32> GTestPending{ 0 };
+extern int32 GLeoWriteRetried;   // LeopardAlertFX.cpp
 void LeoSetDebug(const FString& Key, float V);   // LeopardAlertFX.cpp
 
 static const TCHAR* GDefaultScript = TEXT(
@@ -210,7 +211,22 @@ bool ULeopardToolsSubsystem::TestRunStep(const FString& Line, float Now)
 	if (Cmd == TEXT("bomb")) { QuickGift(I(1, 5)); return true; }
 	if (Cmd == TEXT("cheer")) { QuickCheer(I(1, 100)); return true; }
 	if (Cmd == TEXT("queue")) { QueueTest(); return true; }
-	if (Cmd == TEXT("twsub") || Cmd == TEXT("twcheer"))
+	if (Cmd == TEXT("menu")) { ToggleMenu(); return true; }   // F12 menu open/closed (for a picture of it)
+	if (Cmd == TEXT("bombflag"))   // Artdeck's "skip the next single gift" flag, as it is when no bomb came lately
+	{
+		ALevelScriptActor* LSA = GetWorld()->GetLevelScriptActor();
+		if (LSA && RecentBombProp) RecentBombProp->SetPropertyValue_InContainer(LSA, I(1, 0) != 0);
+		return true;
+	}
+	if (Cmd == TEXT("replay"))
+	{
+		// "replay file" forgets the copy in memory and the names first = what a restart of the app does
+		if (W.IsValidIndex(1) && W[1] == TEXT("file")) { LastItem.Reset(); LastFullName.Reset(); RecentNames.Reset(); LoadLastAlert(); }
+		ReplayLast();
+		TestWrite(FString::Printf(TEXT("{\"ev\":\"replay\",\"t\":%.3f,\"say\":\"%s\"}"), Now, *JsonEsc(LastAction)));
+		return true;
+	}
+if (Cmd == TEXT("twsub") || Cmd == TEXT("twcheer"))
 	{
 		// fire through the Twitch connection's own delegate (tests the full-name pass-through end to end)
 		UTwitchChatConnector* C = HookedConn.Get();
@@ -276,6 +292,8 @@ bool ULeopardToolsSubsystem::TestRunStep(const FString& Line, float Now)
 	if (Cmd == TEXT("quit"))
 	{
 		if (GTestPending.load() > 0) return false;   // let the last frames finish saving
+		FlushWrites(Now + 1.f);
+		if (PendingWrites() > 0 && Now < TestMaxTime - 5.f) return false;   // and the log + latest alert
 		TestWrite(FString::Printf(TEXT("{\"ev\":\"end\",\"t\":%.3f,\"frames\":%d}"), Now, TestFrames));
 		if (TestFile) { TestFile->Close(); delete TestFile; TestFile = nullptr; }
 		FPlatformMisc::RequestExit(false);
@@ -428,7 +446,7 @@ void ULeopardToolsSubsystem::TestReport(float Now, const FString& FrameFile, con
 		const bool bNeonVis = NeonTube.IsValid() && NeonTube->IsVisible();
 		if (NeonTubeMID) NeonTubeMID->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Color")), NC);
 		const FColor N8 = NC.R < 0.f ? FColor::Black : NC.ToFColor(false);
-		J += FString::Printf(TEXT(",\"neonVis\":%d,\"neonCol\":\"%02X%02X%02X\",\"neonGap\":%.3f,\"neonCorner\":%.3f,\"hatBack\":%.3f,\"hatDist\":%.2f,\"xmasOn\":%d,\"xmasSlots\":%d,\"xmasCuffs\":%d"), bNeonVis ? 1 : 0, N8.R, N8.G, N8.B, NeonPanelGap, NeonPanelCorner, HatBackW, HatSignDist, Settings.bXmasOutfit ? 1 : 0, XmasOnSlots, XmasCuffsVis);
+		J += FString::Printf(TEXT(",\"neonVis\":%d,\"neonCol\":\"%02X%02X%02X\",\"neonGap\":%.3f,\"neonCorner\":%.3f,\"hatBack\":%.3f,\"hatDist\":%.2f,\"xmasOn\":%d,\"xmasSlots\":%d,\"xmasCuffs\":%d,\"bombFlag\":%d,\"wpend\":%d,\"wretry\":%d"), bNeonVis ? 1 : 0, N8.R, N8.G, N8.B, NeonPanelGap, NeonPanelCorner, HatBackW, HatSignDist, Settings.bXmasOutfit ? 1 : 0, XmasOnSlots, XmasCuffsVis, (RecentBombProp && World && World->GetLevelScriptActor() && RecentBombProp->GetPropertyValue_InContainer(World->GetLevelScriptActor())) ? 1 : 0, PendingWrites(), GLeoWriteRetried);
 	}
 
 	// meshes + key bones

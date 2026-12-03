@@ -112,6 +112,8 @@ public:
 	void StartCalibration();
 	void GhostHop();
 	void PreviewFX();
+	void ReplayLast();               // his ask Dec 3: play the latest alert again (exact copy of its queue item)
+	FString ReplayLabel() const;
 	FString LastAction;
 
 protected:
@@ -216,6 +218,21 @@ private:
 	int32 QueueDropped = 0;
 	FLeoAlert QueueFront;            // front of Artdeck's queue = the alert playing now
 	bool bHaveFront = false;
+	// latest alert that really showed, as text of Artdeck's queue item; also kept in Saved\LeopardLastAlert.txt
+	void RememberShown();
+	void LoadLastAlert();
+	void SaveLastAlert();
+public:
+	void FlushWrites(float Now);   // retries log lines / the latest-alert file that couldn't be written yet
+	int32 PendingWrites() const;
+private:
+	bool bLastDirty = false;
+	float NextFlush = 0.f;
+	FString LastAlertFile() const;
+	FString FullNameOf(const FString& Name) const;   // Artdeck cuts long names: the full one if we've seen it
+	FString LastItem, LastFullName, LastDesc;
+	int32 LastKind = 0;
+	bool bReplayBombReset = false;   // a replayed gift bomb must not make Artdeck skip the next real single gift
 	int32 MenuGiftsPending = 0;     // menu "Gift 1 sub" after a test bomb: don't let Artdeck swallow it
 	class FBoolProperty* RecentBombProp = nullptr;
 	// sign: everything on it hangs off a pivot so it can fly from behind the case to his hands and back
