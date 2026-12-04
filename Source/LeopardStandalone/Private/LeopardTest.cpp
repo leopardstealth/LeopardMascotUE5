@@ -188,7 +188,7 @@ bool ULeopardToolsSubsystem::TestRunStep(const FString& Line, float Now)
 	{
 		// wait until no alert has been running and the queue has been empty for 1.5 s (max N s)
 		if (TestIdleUntil < 0.f) { TestIdleUntil = Now + F(1, 40.f); TestIdleSince = -1.f; }
-		bool bBusy = bAlertRunning;
+		bool bBusy = bAlertRunning || IsSpeechBusy() || HeldGifts.Num() > 0;
 		if (ALevelScriptActor* LSA = GetWorld()->GetLevelScriptActor())
 		{
 			if (RunningProp && RunningProp->GetPropertyValue_InContainer(LSA)) bBusy = true;
@@ -248,6 +248,39 @@ if (Cmd == TEXT("twsub") || Cmd == TEXT("twcheer"))
 			bOk = C->OnCheer.ExecuteIfBound(Ch);
 		}
 		TestWrite(FString::Printf(TEXT("{\"ev\":\"twitch_fire\",\"ok\":%d,\"hooked\":%d}"), bOk ? 1 : 0, C ? 1 : 0));
+		return true;
+	}
+	// keys through Slate, so they take the same path as his keyboard (F11 replay, Space speech, Esc cancel, F12 menu)
+	if ((Cmd == TEXT("key") || Cmd == TEXT("keydown") || Cmd == TEXT("keyup")) && W.IsValidIndex(1) && FSlateApplication::IsInitialized())
+	{
+		const FKey K(*W[1]);
+		const FKeyEvent Ev(K, FModifierKeysState(), 0, false, 0, 0);
+		bool bDown = false, bUp = false;
+		if (Cmd != TEXT("keyup")) bDown = FSlateApplication::Get().ProcessKeyDownEvent(Ev);
+		if (Cmd != TEXT("keydown")) bUp = FSlateApplication::Get().ProcessKeyUpEvent(Ev);
+		TestWrite(FString::Printf(TEXT("{\"ev\":\"key\",\"t\":%.3f,\"key\":\"%s\",\"how\":\"%s\",\"down\":%d,\"up\":%d,\"say\":\"%s\"}"), Now, *JsonEsc(W[1]), *Cmd, bDown ? 1 : 0, bUp ? 1 : 0, *JsonEsc(LastAction)));
+		return true;
+	}
+	if (Cmd == TEXT("speechwav")) { SpeechTestWav = W.IsValidIndex(1) ? Line.Mid(Line.Find(W[1])) : FString(); return true; }
+	if (Cmd == TEXT("say")) { SpeechSay(W.IsValidIndex(1) ? Line.Mid(Line.Find(W[1])) : FString()); return true; }
+	if (Cmd == TEXT("speechready"))
+	{
+		// wait (max N s) until the helper has loaded its model
+		if (TestIdleUntil < 0.f) TestIdleUntil = Now + F(1, 30.f);
+		const bool bDone = SpeechStatus().Contains(TEXT("helper: ready")) || Now > TestIdleUntil;
+		if (bDone) { TestWrite(FString::Printf(TEXT("{\"ev\":\"speech_ready\",\"t\":%.3f,\"status\":\"%s\"}"), Now, *JsonEsc(SpeechStatus()))); TestIdleUntil = -1.f; }
+		return bDone;
+	}
+	// a real single gifted sub as Twitch sends it: a 1-sub community-gift note, then the gift with its recipient
+	if (Cmd == TEXT("giftnote") || Cmd == TEXT("giftreal"))
+	{
+		FTwitchSubscription Sub;
+		Sub.Author.DisplayName = Settings.TestName; Sub.Author.Name = Settings.TestName.ToLower(); Sub.Author.UserId = TEXT("0");
+		Sub.bWasGift = true;
+		Sub.SubscriptionType = ETwitchSubscriptionType::TST_First;
+		if (Cmd == TEXT("giftnote")) { Sub.SubGiftSize = 1; Sub.NumMonthsSubscribed = 0; }
+		else { Sub.SubGiftSize = -1; Sub.NumMonthsSubscribed = 1; Sub.GiftRecipientUsername = W.IsValidIndex(1) ? W[1] : TEXT("LuckyViewer"); }
+		HandleTwitchSubTest(Sub);
 		return true;
 	}
 	if (Cmd == TEXT("preview")) { PreviewFX(); return true; }
@@ -446,7 +479,10 @@ void ULeopardToolsSubsystem::TestReport(float Now, const FString& FrameFile, con
 		const bool bNeonVis = NeonTube.IsValid() && NeonTube->IsVisible();
 		if (NeonTubeMID) NeonTubeMID->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Color")), NC);
 		const FColor N8 = NC.R < 0.f ? FColor::Black : NC.ToFColor(false);
-		J += FString::Printf(TEXT(",\"neonVis\":%d,\"neonCol\":\"%02X%02X%02X\",\"neonGap\":%.3f,\"neonCorner\":%.3f,\"hatBack\":%.3f,\"hatDist\":%.2f,\"xmasOn\":%d,\"xmasSlots\":%d,\"xmasCuffs\":%d,\"bombFlag\":%d,\"wpend\":%d,\"wretry\":%d"), bNeonVis ? 1 : 0, N8.R, N8.G, N8.B, NeonPanelGap, NeonPanelCorner, HatBackW, HatSignDist, Settings.bXmasOutfit ? 1 : 0, XmasOnSlots, XmasCuffsVis, (RecentBombProp && World && World->GetLevelScriptActor() && RecentBombProp->GetPropertyValue_InContainer(World->GetLevelScriptActor())) ? 1 : 0, PendingWrites(), GLeoWriteRetried);
+		J += FString::Printf(TEXT(",\"neonVis\":%d,\"neonCol\":\"%02X%02X%02X\",\"neonGap\":%.3f,\"neonCorner\":%.3f,\"hatBack\":%.3f,\"hatDist\":%.2f,\"xmasOn\":%d,\"xmasSlots\":%d,\"xmasCuffs\":%d,\"bombFlag\":%d,\"wpend\":%d,\"wretry\":%d,\"speech\":%d,\"speechText\":\"%s\",\"speechHeld\":%d,\"heldGifts\":%d,\"artRunning\":%d,\"queueN\":%d"), bNeonVis ? 1 : 0, N8.R, N8.G, N8.B, NeonPanelGap, NeonPanelCorner, HatBackW, HatSignDist, Settings.bXmasOutfit ? 1 : 0, XmasOnSlots, XmasCuffsVis, (RecentBombProp && World && World->GetLevelScriptActor() && RecentBombProp->GetPropertyValue_InContainer(World->GetLevelScriptActor())) ? 1 : 0, PendingWrites(), GLeoWriteRetried,
+			SpeechStateNow(), *JsonEsc(SpeechNowText()), bSpeechHeld ? 1 : 0, HeldGifts.Num(),
+			(RunningProp && World && World->GetLevelScriptActor() && RunningProp->GetPropertyValue_InContainer(World->GetLevelScriptActor())) ? 1 : 0,
+			[&]() { ALevelScriptActor* L = World ? World->GetLevelScriptActor() : nullptr; if (!L || !QueueProp) return 0; FScriptArrayHelper H(QueueProp, QueueProp->ContainerPtrToValuePtr<void>(L)); return H.Num(); }());
 	}
 
 	// meshes + key bones

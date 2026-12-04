@@ -51,12 +51,39 @@ public:
 	virtual void Tick(const float, FSlateApplication&, TSharedRef<ICursor>) override {}
 	virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& InKeyEvent) override
 	{
-		if (InKeyEvent.GetKey() == EKeys::F12)
+		const FKey K = InKeyEvent.GetKey();
+		if (K == EKeys::F12)
 		{
 			if (!InKeyEvent.IsRepeat() && Owner.IsValid())
 			{
 				Owner->ToggleMenu();
 			}
+			return true;
+		}
+		// his ask Dec 3: F11 replays the latest alert (same as the F12 menu button)
+		if (K == EKeys::F11)
+		{
+			if (!InKeyEvent.IsRepeat() && Owner.IsValid()) Owner->ReplayLast();
+			return true;
+		}
+		// his ask Dec 3: hold Space to talk to the sign (not while typing in the F12 menu)
+		if (K == EKeys::SpaceBar && Owner.IsValid() && !Owner->IsMenuOpen() && Owner->Settings.bSpeechSign)
+		{
+			if (!InKeyEvent.IsRepeat()) Owner->SpeechKey(true);
+			return true;
+		}
+		if (K == EKeys::Escape && Owner.IsValid() && Owner->IsSpeechBusy())
+		{
+			if (!InKeyEvent.IsRepeat()) Owner->SpeechCancel();
+			return true;
+		}
+		return false;
+	}
+	virtual bool HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& InKeyEvent) override
+	{
+		if (InKeyEvent.GetKey() == EKeys::SpaceBar && Owner.IsValid() && !Owner->IsMenuOpen() && Owner->Settings.bSpeechSign)
+		{
+			Owner->SpeechKey(false);
 			return true;
 		}
 		return false;
@@ -104,6 +131,7 @@ if (!ViewExt.IsValid())
 void ULeopardToolsSubsystem::Deinitialize()
 {
 	UnhookTwitch();
+	SpeechStopHelper();
 	ShutdownClock();
 	CloseMenu();
 	if (KeyProcessor.IsValid() && FSlateApplication::IsInitialized())
@@ -150,6 +178,9 @@ void ULeopardToolsSubsystem::LoadSettings()
 	GConfig->GetFloat(GSection, TEXT("SignGlowSize"), S.SignGlowSize, Ini);
 	GConfig->GetFloat(GSection, TEXT("SignTube"), S.SignTube, Ini);
 	GConfig->GetFloat(GSection, TEXT("HandInset"), S.HandInset, Ini);
+	GConfig->GetBool(GSection, TEXT("SpeechSign"), S.bSpeechSign, Ini);
+	GConfig->GetFloat(GSection, TEXT("SpeechSeconds"), S.SpeechSeconds, Ini);
+	S.SpeechSeconds = FMath::Clamp(S.SpeechSeconds, 2.f, 15.f);
 	S.IdleSpeed = FMath::Clamp(S.IdleSpeed, 0.3f, 1.f);
 	GConfig->GetString(GSection, TEXT("TestName"), S.TestName, Ini);
 	GConfig->GetInt(GSection, TEXT("Tier"), S.Tier, Ini);
@@ -192,6 +223,8 @@ void ULeopardToolsSubsystem::SaveSettings()
 	GConfig->SetFloat(GSection, TEXT("SignGlowSize"), S.SignGlowSize, Ini);
 	GConfig->SetFloat(GSection, TEXT("SignTube"), S.SignTube, Ini);
 	GConfig->SetFloat(GSection, TEXT("HandInset"), S.HandInset, Ini);
+	GConfig->SetBool(GSection, TEXT("SpeechSign"), S.bSpeechSign, Ini);
+	GConfig->SetFloat(GSection, TEXT("SpeechSeconds"), S.SpeechSeconds, Ini);
 	GConfig->SetString(GSection, TEXT("TestName"), *S.TestName, Ini);
 	GConfig->SetInt(GSection, TEXT("Tier"), S.Tier, Ini);
 	GConfig->SetInt(GSection, TEXT("Months"), S.Months, Ini);
@@ -313,6 +346,7 @@ void ULeopardToolsSubsystem::ApplySettings()
 	{
 		Fps->Set((float)FMath::Clamp(S.MaxFps, 10, 240), ECVF_SetByConsole);
 	}
+	FreeMouse();
 	if (!bTest) SaveSettings();   // test runs never change his saved settings
 }
 
@@ -454,6 +488,12 @@ void ULeopardToolsSubsystem::SendGift(bool bBomb)
 	                 : TEXT("OnSub event not found");
 }
 
+void ULeopardToolsSubsystem::PassSub(const FTwitchSubscription& Sub)
+{
+	if (OrigSubDelegate.IsBound()) { OrigSubDelegate.Execute(Sub); return; }   // live: Artdeck's own handler, unchanged
+	CallLevelEvent(GetWorld(), TEXT("OnSub"), [&](FProperty* P, void* V) { FillStruct(P, V, Sub); });   // test runs (no Twitch login)
+}
+
 void ULeopardToolsSubsystem::SendCheer()
 {
 	FTwitchCheer Cheer;
@@ -557,13 +597,32 @@ void ULeopardToolsSubsystem::CloseMenu()
 	{
 		VP->RemoveViewportWidgetContent(MenuContainer.ToSharedRef());
 	}
-	if (APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr)
-	{
-		PC->SetShowMouseCursor(false);
-		PC->SetInputMode(FInputModeGameOnly());
-	}
 	MenuContainer.Reset();
 	MenuWidget.Reset();
+	FreeMouse();   // his ask Dec 3: was "game only" = mouse locked in the window until Alt+Tab
+}
+
+// his ask Dec 3: the mouse moves in and out of the app's window freely (F12 menu open or not)
+void ULeopardToolsSubsystem::FreeMouse()
+{
+	if (IsMenuOpen()) return;   // the menu sets its own (also free) mode
+	UWorld* World = GetWorld();
+	UGameViewportClient* VP = World ? World->GetGameViewport() : nullptr;
+	if (APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr)
+	{
+		PC->SetShowMouseCursor(true);
+		FInputModeGameAndUI Mode;
+		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+		Mode.SetHideCursorDuringCapture(false);
+		PC->SetInputMode(Mode);
+	}
+	if (VP)
+	{
+		VP->SetMouseCaptureMode(EMouseCaptureMode::NoCapture);
+		VP->SetMouseLockMode(EMouseLockMode::DoNotLock);
+		VP->SetHideCursorDuringCapture(false);
+	}
+	if (FSlateApplication::IsInitialized()) FSlateApplication::Get().SetAllUserFocusToGameViewport();
 }
 
 TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
@@ -712,7 +771,7 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
 						[
 							SNew(SHorizontalBox)
-							+ SHorizontalBox::Slot().AutoWidth() [ Button(TEXT("Replay latest alert"), [](ULeopardToolsSubsystem* S) { S->ReplayLast(); }) ]
+							+ SHorizontalBox::Slot().AutoWidth() [ Button(TEXT("Replay latest alert (F11)"), [](ULeopardToolsSubsystem* S) { S->ReplayLast(); }) ]
 							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(8, 0, 0, 0)
 							[ SNew(STextBlock).Font(Font(11)).Text_Lambda([WeakThis]() { return FText::FromString(WeakThis.IsValid() ? WeakThis->ReplayLabel() : FString()); }) ]
 						]
@@ -729,6 +788,22 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 							+ SWrapBox::Slot() [ Button(TEXT("Cheer 1000"), [](ULeopardToolsSubsystem* S) { S->QuickCheer(1000); }) ]
 							+ SWrapBox::Slot() [ Button(TEXT("Cheer 10000"), [](ULeopardToolsSubsystem* S) { S->QuickCheer(10000); }) ]
 							+ SWrapBox::Slot() [ Button(TEXT("Queue test (3)"), [](ULeopardToolsSubsystem* S) { S->QueueTest(); }) ]
+						]
+
+						// ---- speech sign (his ask Dec 3)
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 4) [ Heading(TEXT("Speech sign")) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Hold Space (with this window in front) and talk: he holds up your words"), &FLeopardAlertSettings::bSpeechSign) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
+						[
+							SNew(STextBlock).Font(Font(10)).ColorAndOpacity(FLinearColor(0.7f, 0.85f, 1.f)).AutoWrapText(true)
+							.Text_Lambda([WeakThis]() { return FText::FromString(WeakThis.IsValid() ? WeakThis->SpeechStatus() : FString()); })
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Slider(TEXT("Seconds per sign"), &FLeopardAlertSettings::SpeechSeconds, 2.f, 15.f, 0.5f) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+						[
+							SNew(SWrapBox).UseAllottedSize(true)
+							+ SWrapBox::Slot() [ Button(TEXT("Test sign"), [](ULeopardToolsSubsystem* S) { S->SpeechSay(TEXT("Testing the speech sign, hello chat!")); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Put sign down (Esc)"), [](ULeopardToolsSubsystem* S) { S->SpeechCancel(); }) ]
 						]
 
 						// ---- settings

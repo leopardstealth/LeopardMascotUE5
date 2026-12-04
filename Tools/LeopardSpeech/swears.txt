@@ -1,0 +1,31 @@
+# Words the speech sign stars out (first letter stays: "F***"). One per line; a * at the end = any word starting with it.
+# The helper reads this when the alert app starts.
+fuck*
+motherfuck*
+shit*
+bullshit*
+bitch*
+cunt*
+cock
+cocks
+cocksucker*
+dick
+dicks
+dickhead*
+pussy
+pussies
+asshole*
+bastard*
+whore*
+slut*
+twat*
+wanker*
+prick
+pricks
+damn
+goddamn*
+nigg*
+fag
+fags
+faggot*
+retard*

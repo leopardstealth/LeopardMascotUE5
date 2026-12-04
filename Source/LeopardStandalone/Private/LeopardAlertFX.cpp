@@ -271,7 +271,9 @@ void ULeopardToolsSubsystem::Tick(float DeltaTime)
 	if (!bSceneFound) return;
 	HookTwitch(Now);
 	FlushWrites(Now);
+	GiftHoldTick(Now);
 	TrackAlerts(Now);
+	SpeechTick(Now);
 	SoundTick(Now);
 	GhostTick(Now);
 	TextTick(Now, Dt);
@@ -424,6 +426,9 @@ void ULeopardToolsSubsystem::TrackAlerts(float Now)
 				const FString TL = Type.ToLower();
 				if (A.Bits > 0 || TL.Contains(TEXT("cheer"))) A.Kind = 5;
 				else if (bBomb || A.Count > 1 || TL.Contains(TEXT("bomb"))) A.Kind = 4;
+				// Artdeck's gift event type (1) with one sub and no recipient: a 1-sub community gift note that came through
+				// on its own (its real gift never followed within 4 s). It was read as a "NEW SUB" before (Dec 3).
+				else if (Type == TEXT("1") && Recip.IsEmpty() && !bResub) A.Kind = 3;
 				// Artdeck fills Recipient with the user's own name for plain subs, so only a different name means a gift
 				else if ((!Recip.IsEmpty() && !Recip.Equals(A.Name, ESearchCase::IgnoreCase)) || TL.Contains(TEXT("gift"))) A.Kind = 3;
 				else if (bResub || Months > 1 || TL.Contains(TEXT("resub"))) A.Kind = 2;
@@ -489,8 +494,12 @@ void ULeopardToolsSubsystem::OnAlertStart(float Now)
 	bAlertRunning = true;
 	AlertStart = Now;
 	Current = FLeoAlert();
-	if (Pending.Num() > 0) { Current = Pending[0]; Pending.RemoveAt(0); }
-	if (bHaveFront) Current = QueueFront;
+	if (bSpeechAlert) Current.Kind = 6;   // our speech sign (Artdeck's queue is empty, its running flag is ours)
+	else
+	{
+		if (Pending.Num() > 0) { Current = Pending[0]; Pending.RemoveAt(0); }
+		if (bHaveFront) Current = QueueFront;
+	}
 	bNextFromQueue = false;
 	bAlertShown = false;   // confetti, hop, light and neon wait until the sign or sax actually appears (SoundTick)
 	bHeardSound = false; QuietSince = -1.f; SoundStart = -1.f; HeardTotal = 0.f;
@@ -555,6 +564,14 @@ void ULeopardToolsSubsystem::SoundTick(float Now)
 		bAlertShown = true;
 		RememberShown();
 AlertStart = Now;
+		if (Current.Kind == 6)
+		{
+			// speech sign: no hop, no confetti (his pick list Dec 3: white sign, no sound, no confetti)
+			ConfettiShots = 0; ConfettiDone = 0; ConfettiAt = -1.f; bConfettiSax = false;
+			LogLine(TEXT("Speech sign up"));
+		}
+		else
+		{
 		GhostHop();
 		ConfettiAt = Now + 0.35f;
 		// his ask Nov 30: one shot per 5 gifted subs / per 500 bits (at least one), spread evenly over the alert
@@ -566,6 +583,7 @@ AlertStart = Now;
 		bConfettiSax = bSax;
 		ConfettiStep = (bSax ? GConfettiSpan : 5.f) / FMath::Max(1, ConfettiShots);
 		LogLine(FString::Printf(TEXT("Confetti: %d shot(s), every %.2f s, case grows %d"), ConfettiShots, ConfettiStep, bSax ? 1 : 0));
+		}
 	}
 
 	const double Real = FPlatformTime::Seconds();
@@ -696,6 +714,7 @@ FLinearColor ULeopardToolsSubsystem::AlertColor() const
 		if (Current.Bits >= 100) return FLinearColor(0.45f, 0.03f, 1.f);
 		return FLinearColor(0.6f, 0.6f, 0.7f);
 	case 3: case 4: return FLinearColor(1.f, 0.05f, 0.45f);
+	case 6: return FLinearColor(1.f, 1.f, 1.f);   // speech sign: white (his pick list Dec 3)
 	case 1: case 2:
 		switch (Current.Tier)
 		{
@@ -732,6 +751,7 @@ FString ULeopardToolsSubsystem::LastAlertFile() const
 void ULeopardToolsSubsystem::RememberShown()
 {
 	ALevelScriptActor* LSA = GetWorld()->GetLevelScriptActor();
+	if (Current.Kind == 6 || bSpeechAlert) return;   // a speech sign is not an alert: F11 replays the alert before it
 	if (!LSA || !QueueProp || !bHaveFront) return;
 	FScriptArrayHelper H(QueueProp, QueueProp->ContainerPtrToValuePtr<void>(LSA));
 	if (H.Num() == 0) return;
@@ -857,7 +877,55 @@ void ULeopardToolsSubsystem::UnhookTwitch()
 void ULeopardToolsSubsystem::HandleTwitchSub(FTwitchSubscription Sub)
 {
 	NoteName(Sub.Author.DisplayName);
-	OrigSubDelegate.ExecuteIfBound(Sub);   // Artdeck's OnSub, unchanged
+	if (!Sub.GiftRecipientUsername.IsEmpty()) NoteName(Sub.GiftRecipientUsername);   // full recipient name ("REDTROOPER478-" was cut)
+	UWorld* World = GetWorld();
+	const float Now = World ? World->GetTimeSeconds() : 0.f;
+	const FString Gifter = Sub.Author.DisplayName.ToLower();
+	// his ask Dec 3: one gifted sub showed "NEW SUB (TIER 1)" first, then "GIFTED A SUB TO ...". Twitch sends a 1-sub
+	// community-gift note (gift size 1, no recipient), then the real gift with the recipient (0.3-0.7 s later on Dec 2/3).
+	// Hold the note back; the real gift replaces it. If no real gift comes within 4 s, the note shows after all.
+	if (Sub.bWasGift && Sub.SubGiftSize == 1 && Sub.GiftRecipientUsername.IsEmpty())
+	{
+		if (const float* At = RecentRealGifts.Find(Gifter); At && Now - *At < 5.f)
+		{
+			LogLine(FString::Printf(TEXT("Gift note from %s dropped: its real gift already came"), *Sub.Author.DisplayName));
+			return;
+		}
+		HeldGifts.Add({ Sub, Now });
+		LogLine(FString::Printf(TEXT("Gift note from %s held: waiting for the gift with the recipient"), *Sub.Author.DisplayName));
+		return;
+	}
+	if (Sub.bWasGift && !Sub.GiftRecipientUsername.IsEmpty())
+	{
+		RecentRealGifts.Add(Gifter, Now);
+		for (int32 i = HeldGifts.Num() - 1; i >= 0; --i)
+		{
+			if (HeldGifts[i].Sub.Author.DisplayName.ToLower() == Gifter)
+			{
+				LogLine(FString::Printf(TEXT("Gift note from %s dropped: real gift to %s came %.2f s later"), *Sub.Author.DisplayName, *Sub.GiftRecipientUsername, Now - HeldGifts[i].At));
+				HeldGifts.RemoveAt(i);
+				break;
+			}
+		}
+	}
+	PassSub(Sub);   // Artdeck's OnSub, unchanged
+}
+
+void ULeopardToolsSubsystem::GiftHoldTick(float Now)
+{
+	for (int32 i = 0; i < HeldGifts.Num(); )
+	{
+		if (Now - HeldGifts[i].At >= 4.f)
+		{
+			const FTwitchSubscription Sub = HeldGifts[i].Sub;
+			HeldGifts.RemoveAt(i);
+			LogLine(FString::Printf(TEXT("Gift note from %s: no real gift came in 4 s, showing it"), *Sub.Author.DisplayName));
+			PassSub(Sub);
+			continue;
+		}
+		++i;
+	}
+	for (auto It = RecentRealGifts.CreateIterator(); It; ++It) { if (Now - It->Value > 10.f) It.RemoveCurrent(); }
 }
 
 void ULeopardToolsSubsystem::HandleTwitchCheer(FTwitchCheer Cheer)
@@ -1138,7 +1206,8 @@ static void WordsDefaults()
 	D(TEXT("sub3"), TEXT("NEW SUB"), TEXT("(TIER 3)"), TEXT("{name}"), TEXT(""));
 	D(TEXT("resub"), TEXT("{months} MONTHS"), TEXT("{tiername}"), TEXT("{name}"), TEXT(""));
 	D(TEXT("resub23"), TEXT("{months} MONTHS"), TEXT("TIER {tier}"), TEXT("{name}"), TEXT(""));
-	D(TEXT("gift1"), TEXT("GIFTED A {t}SUB TO"), TEXT("{recipient}"), TEXT("{name}"), TEXT(""));
+	D(TEXT("gift1"), TEXT("GIFTED {t}SUB TO"), TEXT("{recipient}"), TEXT("{name}"), TEXT(""));   // his words Dec 3: "GIFTED SUB TO" / name
+	D(TEXT("giftx"), TEXT("GIFTED A {t}SUB"), TEXT(""), TEXT("{name}"), TEXT(""));   // a 1-sub gift note whose real gift never came
 	D(TEXT("gifts"), TEXT("{count} GIFTED {t}SUBS"), TEXT(""), TEXT("{name}"), TEXT(""));
 	D(TEXT("cheer"), TEXT("{bits} BITS"), TEXT(""), TEXT("{name}"), TEXT(""));
 	D(TEXT("bigcheer"), TEXT(""), TEXT(""), TEXT("{name}"), TEXT("{bits} BITS"));
@@ -1350,17 +1419,29 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 	if (GWordsOn && bAlertRunning && Current.Kind > 0 && Texts.Num() >= 5 && (bSignNow || bSaxNow))
 	{
 		WordsMaybeReload(Now, [this](const FString& M) { LogLine(M); });
-		const FLeoAlert& A = Current;
+		FLeoAlert A = Current;
+		A.Recip = FullNameOf(A.Recip);   // Artdeck cuts the recipient's name too ("REDTROOPER478-")
 		FString Key;
+		FLeoWords SpeechW;
 		switch (A.Kind)
 		{
 		case 1: Key = A.Tier == 0 ? TEXT("subprime") : A.Tier == 2 ? TEXT("sub2") : A.Tier == 3 ? TEXT("sub3") : TEXT("sub1"); break;
 		case 2: Key = A.Tier >= 2 ? TEXT("resub23") : TEXT("resub"); break;
-		case 3: Key = TEXT("gift1"); break;
+		case 3: Key = A.Recip.IsEmpty() ? TEXT("giftx") : TEXT("gift1"); break;   // giftx: a gift whose recipient never came
 		case 4: Key = bSignNow ? TEXT("gifts") : TEXT("bomb"); break;
+		case 6:
+		{
+			// his words on the sign (two lines), nothing on the lid; {braces} in what he said are kept as said
+			Key = TEXT("speech");
+			FString L1 = SpeechNow, L2;
+			SpeechNow.Split(TEXT("\n"), &L1, &L2);
+			SpeechW.S1 = L1.Replace(TEXT("{"), TEXT("(")).Replace(TEXT("}"), TEXT(")"));
+			SpeechW.S2 = L2.Replace(TEXT("{"), TEXT("(")).Replace(TEXT("}"), TEXT(")"));
+			break;
+		}
 		default: Key = bSignNow ? TEXT("cheer") : TEXT("bigcheer"); break;
 		}
-		if (const FLeoWords* W = GWords.Find(Key))
+		if (const FLeoWords* W = A.Kind == 6 ? &SpeechW : GWords.Find(Key))
 		{
 			bWords = true;
 			FString Nm = FullName.TrimStartAndEnd();
@@ -1375,12 +1456,13 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 			FString SignS;
 			if (bSignNow)
 			{
-				const FString S1 = WordsFill(W->S1, A, Nm), S2 = WordsFill(W->S2, A, Nm);
+				// speech: his words exactly (upper case like every sign), no fill-ins or "1 BITS" -> "1 BIT"
+				const FString S1 = A.Kind == 6 ? W->S1.ToUpper() : WordsFill(W->S1, A, Nm), S2 = A.Kind == 6 ? W->S2.ToUpper() : WordsFill(W->S2, A, Nm);
 				SignS = S1.IsEmpty() ? S2 : (S2.IsEmpty() ? S1 : S1 + TEXT("\n") + S2);
 				Put(0, FString());
 				Put(1, SignS);
 			}
-			const FString L1 = WordsFill(W->L1, A, Nm), L2 = WordsFill(W->L2, A, Nm);
+			const FString L1 = A.Kind == 6 ? FString() : WordsFill(W->L1, A, Nm), L2 = A.Kind == 6 ? FString() : WordsFill(W->L2, A, Nm);
 			Put(2, L1); Put(3, FString()); Put(4, L2);
 			for (int32 i = 2; i < 5; ++i)
 			{
@@ -1450,7 +1532,8 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 			Want = L.ToFColor(false);   // text vertex colour is read as linear: no sRGB step (that washed it toward lavender)
 		}
 		if (Tc->TextRenderColor != Want) Tc->SetTextRenderColor(Want);
-		const bool bShowHalo = bFx && S.NeonGlow > 0.f && GHaloGlow > 0.f && Tc->ShouldRender();
+		// speech sign: white letters with a white halo blurred into each other (test c110) -> plain crisp letters
+		const bool bShowHalo = bFx && S.NeonGlow > 0.f && GHaloGlow > 0.f && Tc->ShouldRender() && Current.Kind != 6;
 		{
 			const FText Tx = GetTextOf(Tc);
 			const FColor HC = Col.ToFColor(false);
@@ -1734,7 +1817,7 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 	// ---- wide soft glow behind every line
 	for (int32 i = 0; i < Texts.Num(); ++i)
 	{
-		const bool bShow = bFx && S.NeonGlow > 0.f;
+		const bool bShow = bFx && S.NeonGlow > 0.f && Current.Kind != 6;
 		float MaxHW = 0.f;
 		if (i < 2 && Texts[i].Comp.IsValid())
 		{
@@ -1905,7 +1988,7 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 		const FTransform Want(CaseOrigXf.GetRotation(), Loc, CaseOrigXf.GetScale3D() * Sc);
 		if (!CaseC->GetComponentTransform().Equals(Want, 1e-3f)) CaseC->SetWorldTransform(Want);
 	}
-	if (bActive && S.bSparkles && FxISM.IsValid() && Now >= NextSparkle)
+	if (bActive && S.bSparkles && Current.Kind != 6 && FxISM.IsValid() && Now >= NextSparkle)
 	{
 		NextSparkle = Now + 0.07f;
 		const float HalfW = (BoardInnerW * 3.f) * 0.5f + 3.f;
@@ -1986,6 +2069,7 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 	{
 		Env = 1.f - (Now - AlertEnd) / 0.6f;
 	}
+	if (Current.Kind == 6) Env = 0.f;   // speech sign: no alert light, the lid stays as it is (test c110: the empty lid lit up lavender)
 	// the light comes from the case lid. Sign alerts: the lid itself glows in the alert colour. Alerts with text
 	// on the lid: the lid stays blue and its glowing text is the light (his ask, Nov 29)
 	bool bLidText = false;

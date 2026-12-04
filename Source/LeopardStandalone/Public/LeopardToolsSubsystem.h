@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "HAL/PlatformProcess.h"
 #include "TwitchChatConnector.h"   // TwiWorks: FTwitchSubscription, FTwitchCheer, delegates
 #include "LeopardToolsSubsystem.generated.h"
 
@@ -58,6 +59,9 @@ struct FLeopardAlertSettings
 	float SignGlowSize = 0.55f;  // how far that glow reaches (board units; the tube is 0.17 thick)
 	float SignTube = 3.f;        // brightness of the tube itself
 	float HandInset = 0.f;       // 0 = hands on the bottom corners, higher = further in toward the middle
+	// his ask Dec 3: hold Space (app focused) and talk into "Microphone (Voicemod)" -> he holds up a sign with the words
+	bool bSpeechSign = true;
+	float SpeechSeconds = 5.f;   // each sign shows this long (his ask: 5 s), longer speech = more signs
 
 	// test alert inputs (also remembered)
 	FString TestName = TEXT("TestViewer");
@@ -70,7 +74,7 @@ struct FLeopardAlertSettings
 // What the alert currently playing is (read from Artdeck's event queue).
 struct FLeoAlert
 {
-	int32 Kind = 0;       // 0 unknown, 1 sub, 2 resub, 3 gift, 4 gift bomb, 5 cheer
+	int32 Kind = 0;       // 0 unknown, 1 sub, 2 resub, 3 gift, 4 gift bomb, 5 cheer, 6 speech sign (his words, not an alert)
 	int32 Tier = 1;       // 0 prime, 1..3
 	int32 Bits = 0;
 	int32 Count = 0;
@@ -115,6 +119,18 @@ public:
 	void ReplayLast();               // his ask Dec 3: play the latest alert again (exact copy of its queue item)
 	FString ReplayLabel() const;
 	FString LastAction;
+	// his ask Dec 3: the mouse can leave the app's window any time (it used to be locked in unless F12 was open)
+	void FreeMouse();
+	// his ask Dec 3: speech sign (LeopardSpeech.cpp). Space held = listening; words go on the sign for 5 s, then idle.
+	void SpeechKey(bool bDown);
+	bool SpeechCancel();             // Esc / menu button: drop what's waiting and put the sign down now
+	void SpeechSay(const FString& Words);   // show these words (the helper's result; also the menu's test sign)
+	FString SpeechStatus() const;
+	bool IsSpeechBusy() const { return bSpeechHeld || SpeechState != 0 || SpeechChunks.Num() > 0; }
+	// his ask Dec 3: a single gifted sub showed "NEW SUB" first. Twitch sends a 1-sub "community gift" note, then the
+	// real gift with the recipient: we hold the note back and drop it once the real gift comes (LeopardAlertFX.cpp)
+	void PassSub(const FTwitchSubscription& Sub);   // on to Artdeck's OnSub (the Twitch delegate, else the level event)
+	void HandleTwitchSubTest(const FTwitchSubscription& Sub) { HandleTwitchSub(Sub); }
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -384,10 +400,46 @@ private:
 	void UnhookTwitch();
 	void NoteName(const FString& N);
 	TArray<FString> RecentNames;
+	struct FHeldGift { FTwitchSubscription Sub; float At = 0.f; };
+	TArray<FHeldGift> HeldGifts;              // 1-sub community-gift notes waiting for their real gift (max 4 s)
+	TMap<FString, float> RecentRealGifts;     // gifter -> when a gift with a recipient came (note arriving after it = drop)
+	void GiftHoldTick(float Now);
 	float NextHookCheck = 0.f;
 	TWeakObjectPtr<UTwitchChatConnector> HookedConn;
 	FTwitchNewSubscriptionDelegate OrigSubDelegate;
 	FTwitchCheerDelegate OrigCheerDelegate;
+
+	// ---------------- speech sign (LeopardSpeech.cpp): helper program LeopardSpeech\leospeech.py (Whisper on the GPU)
+	void SpeechTick(float Now);
+	void SpeechSend(const FString& Msg);
+	void SpeechStartHelper(float Now);
+	void SpeechStopHelper();
+	void SpeechReceive(float Now);
+	bool CallSignEvent(const TCHAR* Name);
+	bool ArtdeckBusy() const;
+	void SetArtdeckRunning(bool bOn);
+	FProcHandle SpeechProc;
+	class FSocket* SpeechSock = nullptr;
+	TSharedPtr<class FInternetAddr> SpeechAddr;
+	int32 SpeechPort = 47811;
+	float SpeechNextLaunch = 0.f, SpeechNextPing = 0.f, SpeechSeenAt = -100.f;
+	FString SpeechHelperState = TEXT("starting");
+	bool bSpeechHeld = false;
+	int32 SpeechN = 0;
+	float SpeechHeldAt = 0.f;
+	TArray<FString> SpeechChunks;     // signs waiting: "LINE 1\nLINE 2"
+	FString SpeechNow;                // sign showing
+	int32 SpeechState = 0;            // 0 none, 1 standing up, 2 showing, 3 sitting down (Artdeck still held)
+	float SpeechT0 = 0.f, SpeechWaitSince = -1.f;
+	bool bSpeechAlert = false;        // the alert running is our speech sign
+	FString SpeechLastHeard;
+	float NextMouseCheck = 0.f;
+public:
+	FString SpeechTestWav;            // test runs: the helper uses this file instead of the mic
+	int32 SpeechShown = 0;            // test report: signs shown
+	FString SpeechNowText() const { return SpeechNow; }
+	int32 SpeechStateNow() const { return SpeechState; }
+private:
 
 	// ---------------- test mode (-LeoTest): scripted alerts, frame capture, report, then quit (LeopardTest.cpp)
 public:
