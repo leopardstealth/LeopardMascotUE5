@@ -44,25 +44,19 @@ def send(msg):
         try: sock.sendto(msg.encode("utf-8"), app_addr)
         except OSError: pass
 
-# ---------------------------------------------------------------- swear words: first letter + stars (his pick: star them out)
-SWEARS = []
-def load_swears():
-    global SWEARS
-    p = os.path.join(HERE, "swears.txt")
-    try:
-        SWEARS = [w.strip().lower() for w in open(p, encoding="utf-8") if w.strip() and not w.startswith("#")]
-    except OSError:
-        SWEARS = []
-def star(text):
+# ---------------------------------------------------------------- his rule Dec 3: never censor any word on the speech sign.
+# No word list, no stars. The speech model itself sometimes writes "f***" for swears; that is undone here (uncensor).
+UNSTAR = {"f": "fuck", "s": "shit", "b": "bitch", "a": "ass", "c": "cunt", "d": "dick", "p": "pussy"}
+def uncensor(text):
     def rep(m):
-        w = m.group(0)
-        lw = w.lower()
-        for s in SWEARS:
-            if s.endswith("*"):
-                if lw.startswith(s[:-1]): return w[0] + "*" * (len(w) - 1)
-            elif lw == s: return w[0] + "*" * (len(w) - 1)
-        return w
-    return re.sub(r"[A-Za-z']+", rep, text)
+        w = m.group(0); head = w[0].lower(); rest = m.group(2) or ""
+        base = UNSTAR.get(head)
+        if not base: return w
+        if rest == "s" and base.endswith(("ch", "sh")): rest = "es"
+        out = base + rest
+        return out.capitalize() if w[0].isupper() else out
+    # "f***", "f**k", "f***ing", "s**t" -> the real word
+    return re.sub(r"\b([A-Za-z])[a-z]?\*+[a-z]??(ing|ed|ers|er|s|in')?(?!\w)", rep, text)
 
 # ---------------------------------------------------------------- mic capture (always running, ring buffer)
 lock = threading.Lock()
@@ -128,7 +122,7 @@ def transcribe(n, audio):
         segs, _ = model.transcribe(x, language="en", beam_size=5, vad_filter=True, condition_on_previous_text=False,
                                    without_timestamps=True, initial_prompt=PROMPT)
         words = " ".join(s.text.strip() for s in segs).strip()
-        words = star(words)
+        words = uncensor(words)
         log("utterance %s: %.1f s audio -> %.2f s: %s" % (n, len(x) / RATE, time.time() - t, words))
         send("text %s %s" % (n, words))
     except Exception:
@@ -146,7 +140,6 @@ def parent_alive():
 def main():
     global app_addr, recording, rec, ring
     log("helper start, pid", os.getpid(), "parent", args.parent, "port", args.port)
-    load_swears()
     threading.Thread(target=capture_loop, daemon=True).start()
     threading.Thread(target=load_model, daemon=True).start()
     test_wav = None
