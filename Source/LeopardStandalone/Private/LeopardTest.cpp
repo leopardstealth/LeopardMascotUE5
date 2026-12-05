@@ -272,6 +272,16 @@ if (Cmd == TEXT("twsub") || Cmd == TEXT("twcheer"))
 		return bDone;
 	}
 	// a real single gifted sub as Twitch sends it: a 1-sub community-gift note, then the gift with its recipient
+	// a gifted resub as Twitch sends it (his report Dec 4): the RECIPIENT shares a gifted sub with their months, no recipient field
+	if (Cmd == TEXT("giftresub"))
+	{
+		FTwitchSubscription Sub;
+		Sub.Author.DisplayName = Settings.TestName; Sub.Author.Name = Settings.TestName.ToLower(); Sub.Author.UserId = TEXT("0");
+		Sub.bWasGift = true; Sub.SubGiftSize = -1; Sub.SubscriptionType = ETwitchSubscriptionType::TST_First;
+		Sub.NumMonthsSubscribed = W.IsValidIndex(1) ? FCString::Atoi(*W[1]) : 65;
+		HandleTwitchSubTest(Sub);
+		return true;
+	}
 	if (Cmd == TEXT("giftnote") || Cmd == TEXT("giftreal"))
 	{
 		FTwitchSubscription Sub;

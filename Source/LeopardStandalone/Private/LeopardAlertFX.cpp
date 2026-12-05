@@ -428,7 +428,10 @@ void ULeopardToolsSubsystem::TrackAlerts(float Now)
 				else if (bBomb || A.Count > 1 || TL.Contains(TEXT("bomb"))) A.Kind = 4;
 				// Artdeck's gift event type (1) with one sub and no recipient: a 1-sub community gift note that came through
 				// on its own (its real gift never followed within 4 s). It was read as a "NEW SUB" before (Dec 3).
-				else if (Type == TEXT("1") && Recip.IsEmpty() && !bResub) A.Kind = 3;
+				// Not when it has months: a GIFTED RESUB (someone gifted this user a sub, the user shares it with their months)
+				// also comes as type 1 with no recipient. His report Dec 4: Weridogirl34's 65-month resub (gifted by mickeytibbs)
+				// showed "GIFTED A SUB" with Weridogirl34 as the gifter -> it is her resub (kind 2).
+				else if (Type == TEXT("1") && Recip.IsEmpty() && !bResub && Months <= 1) A.Kind = 3;
 				// Artdeck fills Recipient with the user's own name for plain subs, so only a different name means a gift
 				else if ((!Recip.IsEmpty() && !Recip.Equals(A.Name, ESearchCase::IgnoreCase)) || TL.Contains(TEXT("gift"))) A.Kind = 3;
 				else if (bResub || Months > 1 || TL.Contains(TEXT("resub"))) A.Kind = 2;
