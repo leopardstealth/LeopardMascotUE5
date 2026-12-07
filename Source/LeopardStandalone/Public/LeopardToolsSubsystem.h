@@ -62,6 +62,14 @@ struct FLeopardAlertSettings
 	// his ask Dec 3: hold Space (app focused) and talk into "Microphone (Voicemod)" -> he holds up a sign with the words
 	bool bSpeechSign = true;
 	float SpeechSeconds = 5.f;   // each sign shows this long (his ask: 5 s), longer speech = more signs
+	// his ask Dec 6: AFK mode (LeopardAfk.cpp). F9 toggles it; it also turns on by itself after AfkSeconds without his
+	// face on the webcam. While AFK every alert also speaks in his cloned voice (resubs read their message, cut at 80
+	// characters on a whole word) and the case lid says "AFK" between alerts.
+	bool bAfkAuto = true;
+	float AfkSeconds = 30.f;     // his pick: 30 s of not seeing him
+	bool bAfkVoice = true;
+	float AfkVoiceVolume = 1.f;
+	bool bAfkLid = true;
 
 	// test alert inputs (also remembered)
 	FString TestName = TEXT("TestViewer");
@@ -131,6 +139,15 @@ public:
 	// real gift with the recipient: we hold the note back and drop it once the real gift comes (LeopardAlertFX.cpp)
 	void PassSub(const FTwitchSubscription& Sub);   // on to Artdeck's OnSub (the Twitch delegate, else the level event)
 	void HandleTwitchSubTest(const FTwitchSubscription& Sub) { HandleTwitchSub(Sub); }
+	// his ask Dec 6: AFK mode (LeopardAfk.cpp)
+	void AfkSet(bool bOn, const TCHAR* Why);
+	void AfkToggleKey() { AfkSet(!bAfk, TEXT("F9")); }
+	bool IsAfk() const { return bAfk; }
+	FString AfkStatus() const;
+	void AfkCamReading(float FaceAge, const FString& Why);   // seconds since his face was last seen (< 0 = camera not readable)
+	void VoiceTest();                                          // menu: say a test resub line in his voice
+	FString VoiceLastSaid() const { return VoiceSaid; }
+	int32 VoicePlays = 0;                                      // test report
 
 protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -434,6 +451,37 @@ private:
 	bool bSpeechAlert = false;        // the alert running is our speech sign
 	FString SpeechLastHeard;
 	float NextMouseCheck = 0.f;
+
+	// ---------------- AFK mode (LeopardAfk.cpp)
+	void AfkTick(float Now);
+	void AfkReceive(const FString& Cmd, const FString& Rest, float Now);   // "voice" / "cam" / "vstat" from the helper
+	void VoiceAsk(const FLeoAlert& A, float Now);
+	void VoiceAlertShown(float Now);       // an alert just appeared: ask for (or pick up) its voice line
+	bool VoiceHolds(float Now) const;      // keep the alert up: its voice line is coming or playing
+	bool VoicePlayFile(const FString& Path, float Secs);
+	static FString VoiceKeyOf(const FLeoAlert& A);
+	bool NeedHelper() const { return Settings.bSpeechSign || Settings.bAfkVoice || Settings.bAfkAuto; }
+	bool bAfk = false;
+	bool bAfkArmed = true;                 // auto-AFK may turn on (off after he turns AFK off by hand while away)
+	bool bAfkSawGone = false;              // the camera saw him gone while AFK (then seeing him again ends AFK)
+	float AfkCamAge = -1.f;                // last reading: seconds since his face was seen (-1 = no camera)
+	FString AfkCamWhy;
+	float AfkCamAt = -100.f, AfkNextCamAsk = 0.f;
+	int32 AfkSeenRun = 0;                  // readings in a row with his face
+	float AfkChangedAt = 0.f;
+	FString AfkWhy;
+	bool bAfkCamFake = false;              // test runs feed readings themselves
+	FString VoiceServer = TEXT("down?");
+	// one alert's voice: parts arrive one by one (thanks line, then the message); Paths/Saids hold them in order
+	struct FVoiceJob { int32 N = 0; FString Key; float AskedAt = 0.f; int32 State = 0; /*0 asked 1 has unplayed parts 2 failed 3 playing 4 done*/
+		TArray<FString> Paths; TArray<FString> Saids; TArray<float> PartSecs; int32 Expected = 1; int32 Played = 0; float PlayAt = 0.f; };
+	TArray<FVoiceJob> VoiceJobs;
+	int32 VoiceN = 0;
+	int32 VoiceCurN = 0;                   // job of the alert showing (0 = none)
+	FString VoiceSaid;
+	TMap<FString, TPair<FString, float>> SubMessages;   // lower-case name -> (resub message, when)
+	bool bLidAfk = false;
+	UPROPERTY() TObjectPtr<class UAudioComponent> VoiceComp;
 public:
 	FString SpeechTestWav;            // test runs: the helper uses this file instead of the mic
 	int32 SpeechShown = 0;            // test report: signs shown

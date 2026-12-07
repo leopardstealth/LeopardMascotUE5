@@ -152,6 +152,7 @@ void ULeopardToolsSubsystem::SpeechReceive(float Now)
 		else if (Cmd == TEXT("nomic")) SpeechHelperState = TEXT("can't hear the mic: ") + Rest;
 		else if (Cmd == TEXT("loading")) SpeechHelperState = TEXT("loading the speech model");
 		else if (Cmd == TEXT("heard")) LogLine(TEXT("Speech heard (seconds of audio): ") + Rest);
+		else if (Cmd == TEXT("voice") || Cmd == TEXT("cam") || Cmd == TEXT("vstat")) AfkReceive(Cmd, Rest, Now);   // AFK mode (LeopardAfk.cpp)
 		else if (Cmd == TEXT("text"))
 		{
 			FString N, Words;
@@ -291,10 +292,12 @@ void ULeopardToolsSubsystem::SpeechTick(float Now)
 		if (!IsMenuOpen() && VP && (VP->GetMouseCaptureMode() != EMouseCaptureMode::NoCapture || VP->GetMouseLockMode() != EMouseLockMode::DoNotLock)) FreeMouse();
 	}
 
-	if (Settings.bSpeechSign) SpeechStartHelper(Now);
+	// the helper also does the AFK voice + camera (his ask Dec 6): it runs while any of those is on
+	if (NeedHelper()) SpeechStartHelper(Now);
 	else if (SpeechProc.IsValid()) SpeechStopHelper();
 	SpeechReceive(Now);
 	if (SpeechSock && Now >= SpeechNextPing) { SpeechNextPing = Now + 2.f; SpeechSend(TEXT("ping")); }
+	AfkTick(Now);
 
 	// Space can't come up while another window is in front: stop listening when he switches away
 	if (bSpeechHeld && !bTest && !FPlatformApplicationMisc::IsThisApplicationForeground())

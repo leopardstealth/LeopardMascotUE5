@@ -188,7 +188,7 @@ bool ULeopardToolsSubsystem::TestRunStep(const FString& Line, float Now)
 	{
 		// wait until no alert has been running and the queue has been empty for 1.5 s (max N s)
 		if (TestIdleUntil < 0.f) { TestIdleUntil = Now + F(1, 40.f); TestIdleSince = -1.f; }
-		bool bBusy = bAlertRunning || IsSpeechBusy() || HeldGifts.Num() > 0;
+		bool bBusy = bAlertRunning || IsSpeechBusy() || HeldGifts.Num() > 0 || VoiceCurN != 0;
 		if (ALevelScriptActor* LSA = GetWorld()->GetLevelScriptActor())
 		{
 			if (RunningProp && RunningProp->GetPropertyValue_InContainer(LSA)) bBusy = true;
@@ -263,6 +263,21 @@ if (Cmd == TEXT("twsub") || Cmd == TEXT("twcheer"))
 	}
 	if (Cmd == TEXT("speechwav")) { SpeechTestWav = W.IsValidIndex(1) ? Line.Mid(Line.Find(W[1])) : FString(); return true; }
 	if (Cmd == TEXT("say")) { SpeechSay(W.IsValidIndex(1) ? Line.Mid(Line.Find(W[1])) : FString()); return true; }
+	// AFK mode (his ask Dec 6): afk 1|0 (as if by menu), cam AGE (a fake camera reading: seconds since his face was seen),
+	// resubmsg MONTHS message... (a resub with its own message, as Twitch sends it), voicetest
+	if (Cmd == TEXT("afk")) { AfkSet(F(1, 1.f) > 0.5f, TEXT("menu")); return true; }
+	if (Cmd == TEXT("cam")) { bAfkCamFake = true; AfkCamReading(F(1, 0.f), TEXT("test")); return true; }
+	if (Cmd == TEXT("voicetest")) { VoiceTest(); return true; }
+	if (Cmd == TEXT("resubmsg"))
+	{
+		FTwitchSubscription Sub;
+		Sub.Author.DisplayName = Settings.TestName; Sub.Author.Name = Settings.TestName.ToLower(); Sub.Author.UserId = TEXT("0");
+		Sub.bWasResub = true; Sub.SubscriptionType = ETwitchSubscriptionType::TST_First;
+		Sub.NumMonthsSubscribed = W.IsValidIndex(1) ? FCString::Atoi(*W[1]) : 14;
+		Sub.MessageBody = W.IsValidIndex(2) ? Line.Mid(Line.Find(W[2], ESearchCase::CaseSensitive, ESearchDir::FromStart, Line.Find(W[1]) + W[1].Len())) : FString();
+		HandleTwitchSubTest(Sub);
+		return true;
+	}
 	if (Cmd == TEXT("speechready"))
 	{
 		// wait (max N s) until the helper has loaded its model
@@ -489,10 +504,10 @@ void ULeopardToolsSubsystem::TestReport(float Now, const FString& FrameFile, con
 		const bool bNeonVis = NeonTube.IsValid() && NeonTube->IsVisible();
 		if (NeonTubeMID) NeonTubeMID->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Color")), NC);
 		const FColor N8 = NC.R < 0.f ? FColor::Black : NC.ToFColor(false);
-		J += FString::Printf(TEXT(",\"neonVis\":%d,\"neonCol\":\"%02X%02X%02X\",\"neonGap\":%.3f,\"neonCorner\":%.3f,\"hatBack\":%.3f,\"hatDist\":%.2f,\"xmasOn\":%d,\"xmasSlots\":%d,\"xmasCuffs\":%d,\"bombFlag\":%d,\"wpend\":%d,\"wretry\":%d,\"speech\":%d,\"speechText\":\"%s\",\"speechHeld\":%d,\"heldGifts\":%d,\"artRunning\":%d,\"queueN\":%d"), bNeonVis ? 1 : 0, N8.R, N8.G, N8.B, NeonPanelGap, NeonPanelCorner, HatBackW, HatSignDist, Settings.bXmasOutfit ? 1 : 0, XmasOnSlots, XmasCuffsVis, (RecentBombProp && World && World->GetLevelScriptActor() && RecentBombProp->GetPropertyValue_InContainer(World->GetLevelScriptActor())) ? 1 : 0, PendingWrites(), GLeoWriteRetried,
+		J += FString::Printf(TEXT(",\"neonVis\":%d,\"neonCol\":\"%02X%02X%02X\",\"neonGap\":%.3f,\"neonCorner\":%.3f,\"hatBack\":%.3f,\"hatDist\":%.2f,\"xmasOn\":%d,\"xmasSlots\":%d,\"xmasCuffs\":%d,\"bombFlag\":%d,\"wpend\":%d,\"wretry\":%d,\"speech\":%d,\"speechText\":\"%s\",\"speechHeld\":%d,\"heldGifts\":%d,\"artRunning\":%d,\"queueN\":%d,\"afk\":%d,\"lidAfk\":%d,\"voiceHold\":%d"), bNeonVis ? 1 : 0, N8.R, N8.G, N8.B, NeonPanelGap, NeonPanelCorner, HatBackW, HatSignDist, Settings.bXmasOutfit ? 1 : 0, XmasOnSlots, XmasCuffsVis, (RecentBombProp && World && World->GetLevelScriptActor() && RecentBombProp->GetPropertyValue_InContainer(World->GetLevelScriptActor())) ? 1 : 0, PendingWrites(), GLeoWriteRetried,
 			SpeechStateNow(), *JsonEsc(SpeechNowText()), bSpeechHeld ? 1 : 0, HeldGifts.Num(),
 			(RunningProp && World && World->GetLevelScriptActor() && RunningProp->GetPropertyValue_InContainer(World->GetLevelScriptActor())) ? 1 : 0,
-			[&]() { ALevelScriptActor* L = World ? World->GetLevelScriptActor() : nullptr; if (!L || !QueueProp) return 0; FScriptArrayHelper H(QueueProp, QueueProp->ContainerPtrToValuePtr<void>(L)); return H.Num(); }());
+			[&]() { ALevelScriptActor* L = World ? World->GetLevelScriptActor() : nullptr; if (!L || !QueueProp) return 0; FScriptArrayHelper H(QueueProp, QueueProp->ContainerPtrToValuePtr<void>(L)); return H.Num(); }(), bAfk ? 1 : 0, bLidAfk ? 1 : 0, VoiceHolds(Now) ? 1 : 0);
 	}
 
 	// meshes + key bones

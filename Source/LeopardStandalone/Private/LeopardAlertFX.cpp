@@ -572,9 +572,12 @@ AlertStart = Now;
 			// speech sign: no hop, no confetti (his pick list Dec 3: white sign, no sound, no confetti)
 			ConfettiShots = 0; ConfettiDone = 0; ConfettiAt = -1.f; bConfettiSax = false;
 			LogLine(TEXT("Speech sign up"));
+			VoiceCurN = 0;
 		}
 		else
 		{
+		VoiceAlertShown(Now);   // AFK mode (his ask Dec 6): the alert also speaks in his voice
+
 		GhostHop();
 		ConfettiAt = Now + 0.35f;
 		// his ask Nov 30: one shot per 5 gifted subs / per 500 bits (at least one), spread evenly over the alert
@@ -622,7 +625,7 @@ AlertStart = Now;
 		else if (bHeardSound)
 		{
 			if (QuietSince < 0.f) QuietSince = Now;
-			else if (Now - QuietSince > 0.6f && HeardTotal >= 1.5f && Now - AlertStart >= 3.f)
+			else if (Now - QuietSince > 0.6f && HeardTotal >= 1.5f && Now - AlertStart >= 3.f && !VoiceHolds(Now))
 			{
 				LogLine(FString::Printf(TEXT("Sound ended (%.1f s long, alert up %.1f s): ending the alert"), QuietSince - SoundStart, Now - AlertStart));
 				bFastForward = true;
@@ -631,6 +634,8 @@ AlertStart = Now;
 			}
 		}
 	}
+	// AFK voice coming or playing: hold the alert (Artdeck's clock waits) until his voice is done
+	if (bAlertRunning && bAlertShown && !bFastForward && VoiceHolds(Now)) Rate = 0.01f;
 	SetAlertClock(Rate);
 }
 
@@ -884,6 +889,11 @@ void ULeopardToolsSubsystem::HandleTwitchSub(FTwitchSubscription Sub)
 	UWorld* World = GetWorld();
 	const float Now = World ? World->GetTimeSeconds() : 0.f;
 	const FString Gifter = Sub.Author.DisplayName.ToLower();
+	// AFK mode (his ask Dec 6): a resub's own message is read out after the thanks (Artdeck's queue doesn't keep it)
+	{
+		const FString Msg = Sub.MessageBody.TrimStartAndEnd();
+		if (!Msg.IsEmpty()) SubMessages.Add(Gifter, TPair<FString, float>(Msg, Now));   // only resub alerts read it
+	}
 	// his ask Dec 3: one gifted sub showed "NEW SUB (TIER 1)" first, then "GIFTED A SUB TO ...". Twitch sends a 1-sub
 	// community-gift note (gift size 1, no recipient), then the real gift with the recipient (0.3-0.7 s later on Dec 2/3).
 	// Hold the note back; the real gift replaces it. If no real gift comes within 4 s, the note shows after all.
@@ -1488,6 +1498,25 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 		bLidWords = false;
 		WordsLogged.Reset();
 	}
+	// AFK mode (his ask Dec 6): the lid says "AFK" between alerts (an alert puts its own words there as usual)
+	const bool bAfkLidNow = Settings.bAfkLid && bAfk && !bWords && !bAlertRunning && !bSignNow && !bSaxNow && Texts.Num() >= 5 && Texts[2].Comp.IsValid();
+	if (bAfkLidNow)
+	{
+		auto PutL = [&](int32 i, const FString& Str, bool bVis)
+		{
+			UTextRenderComponent* Tc = Texts[i].Comp.Get();
+			if (!Tc) return;
+			if (!GetTextOf(Tc).ToString().Equals(Str, ESearchCase::CaseSensitive)) Tc->SetText(FText::FromString(Str));
+			if (Tc->IsVisible() != bVis) Tc->SetVisibility(bVis);
+		};
+		PutL(2, TEXT("AFK"), true); PutL(3, FString(), false); PutL(4, FString(), false);
+		if (!bLidAfk) { bLidAfk = true; LogLine(TEXT("Lid: AFK")); }
+	}
+	else if (bLidAfk)
+	{
+		if (!bWords) { for (int32 i = 2; i < 5 && i < Texts.Num(); ++i) { if (UTextRenderComponent* Tc = Texts[i].Comp.Get()) { if (Tc->IsVisible()) Tc->SetVisibility(false); } } }
+		bLidAfk = false;
+	}
 
 	for (int32 i = 0; i < Texts.Num(); ++i)
 	{
@@ -1533,6 +1562,12 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 			default: L = FMath::Lerp(Col, FLinearColor::White, 0.45f); break;   // lid: lighter core so it reads on the blue lid
 			}
 			Want = L.ToFColor(false);   // text vertex colour is read as linear: no sRGB step (that washed it toward lavender)
+		}
+		else if (bLidAfk && i == 2)
+		{
+			// "AFK": warm amber, breathing slowly so it reads as a status, not a stuck alert
+			const float P = 0.55f + 0.45f * (0.5f + 0.5f * FMath::Sin(Now * 2.4f));
+			Want = FLinearColor(1.f * P, 0.62f * P, 0.12f * P, 1.f).ToFColor(false);
 		}
 		if (Tc->TextRenderColor != Want) Tc->SetTextRenderColor(Want);
 		// speech sign: white letters with a white halo blurred into each other (test c110) -> plain crisp letters
@@ -1766,7 +1801,7 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 	for (int32 i = 2; i < Texts.Num(); ++i)
 	{
 		if (Texts[i].LimitLocal <= 0.f) continue;
-		if (bWords)
+		if (bWords || bLidAfk)
 		{
 			// his note: fill the lid. Two lines share its height (test c39: "1000 BITS" at the one-line size ran off the lid)
 			int32 NLid = 0;
@@ -1794,7 +1829,7 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 			const float Gap = 0.35f;
 			Total += Gap * (Lines.Num() - 1);
 			Zc /= Lines.Num();
-			if (bWords)
+			if (bWords || bLidAfk)
 			{
 				// his ask Nov 30: one line (the name) sits in the middle of the lid, not at the top -> centre on the
 				// middle of Artdeck's three-line block, whatever is showing

@@ -66,6 +66,12 @@ public:
 			if (!InKeyEvent.IsRepeat() && Owner.IsValid()) Owner->ReplayLast();
 			return true;
 		}
+		// his ask Dec 6: F9 turns AFK mode on/off
+		if (K == EKeys::F9)
+		{
+			if (!InKeyEvent.IsRepeat() && Owner.IsValid()) Owner->AfkToggleKey();
+			return true;
+		}
 		// his ask Dec 3: hold Space to talk to the sign (not while typing in the F12 menu)
 		if (K == EKeys::SpaceBar && Owner.IsValid() && !Owner->IsMenuOpen() && Owner->Settings.bSpeechSign)
 		{
@@ -181,6 +187,13 @@ void ULeopardToolsSubsystem::LoadSettings()
 	GConfig->GetBool(GSection, TEXT("SpeechSign"), S.bSpeechSign, Ini);
 	GConfig->GetFloat(GSection, TEXT("SpeechSeconds"), S.SpeechSeconds, Ini);
 	S.SpeechSeconds = FMath::Clamp(S.SpeechSeconds, 2.f, 15.f);
+	GConfig->GetBool(GSection, TEXT("AfkAuto"), S.bAfkAuto, Ini);
+	GConfig->GetFloat(GSection, TEXT("AfkSeconds"), S.AfkSeconds, Ini);
+	GConfig->GetBool(GSection, TEXT("AfkVoice"), S.bAfkVoice, Ini);
+	GConfig->GetFloat(GSection, TEXT("AfkVoiceVolume"), S.AfkVoiceVolume, Ini);
+	GConfig->GetBool(GSection, TEXT("AfkLid"), S.bAfkLid, Ini);
+	S.AfkSeconds = FMath::Clamp(S.AfkSeconds, 10.f, 600.f);
+	S.AfkVoiceVolume = FMath::Clamp(S.AfkVoiceVolume, 0.f, 2.f);
 	S.IdleSpeed = FMath::Clamp(S.IdleSpeed, 0.3f, 1.f);
 	GConfig->GetString(GSection, TEXT("TestName"), S.TestName, Ini);
 	GConfig->GetInt(GSection, TEXT("Tier"), S.Tier, Ini);
@@ -225,6 +238,11 @@ void ULeopardToolsSubsystem::SaveSettings()
 	GConfig->SetFloat(GSection, TEXT("HandInset"), S.HandInset, Ini);
 	GConfig->SetBool(GSection, TEXT("SpeechSign"), S.bSpeechSign, Ini);
 	GConfig->SetFloat(GSection, TEXT("SpeechSeconds"), S.SpeechSeconds, Ini);
+	GConfig->SetBool(GSection, TEXT("AfkAuto"), S.bAfkAuto, Ini);
+	GConfig->SetFloat(GSection, TEXT("AfkSeconds"), S.AfkSeconds, Ini);
+	GConfig->SetBool(GSection, TEXT("AfkVoice"), S.bAfkVoice, Ini);
+	GConfig->SetFloat(GSection, TEXT("AfkVoiceVolume"), S.AfkVoiceVolume, Ini);
+	GConfig->SetBool(GSection, TEXT("AfkLid"), S.bAfkLid, Ini);
 	GConfig->SetString(GSection, TEXT("TestName"), *S.TestName, Ini);
 	GConfig->SetInt(GSection, TEXT("Tier"), S.Tier, Ini);
 	GConfig->SetInt(GSection, TEXT("Months"), S.Months, Ini);
@@ -805,6 +823,25 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 							+ SWrapBox::Slot() [ Button(TEXT("Test sign"), [](ULeopardToolsSubsystem* S) { S->SpeechSay(TEXT("Testing the speech sign, hello chat!")); }) ]
 							+ SWrapBox::Slot() [ Button(TEXT("Put sign down (Esc)"), [](ULeopardToolsSubsystem* S) { S->SpeechCancel(); }) ]
 						]
+
+						// ---- AFK mode (his ask Dec 6)
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 4) [ Heading(TEXT("AFK mode (F9)")) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 2)
+						[
+							SNew(STextBlock).Font(Font(11)).ColorAndOpacity(FLinearColor(1.f, 0.75f, 0.35f)).AutoWrapText(true)
+							.Text_Lambda([WeakThis]() { return FText::FromString(WeakThis.IsValid() ? WeakThis->AfkStatus() : FString()); })
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+						[
+							SNew(SWrapBox).UseAllottedSize(true)
+							+ SWrapBox::Slot() [ Button(TEXT("AFK on / off (F9)"), [](ULeopardToolsSubsystem* S) { S->AfkSet(!S->IsAfk(), TEXT("menu")); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Test AFK voice"), [](ULeopardToolsSubsystem* S) { S->VoiceTest(); }) ]
+						]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Turn AFK on by itself when the camera doesn't see you (off again when it does)"), &FLeopardAlertSettings::bAfkAuto) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Slider(TEXT("Seconds off camera before AFK"), &FLeopardAlertSettings::AfkSeconds, 10.f, 300.f, 5.f) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("While AFK, alerts speak in your voice (resubs read their message)"), &FLeopardAlertSettings::bAfkVoice) ]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0, 2) [ Slider(TEXT("AFK voice volume"), &FLeopardAlertSettings::AfkVoiceVolume, 0.f, 2.f, 0.05f) ]
+						+ SVerticalBox::Slot().AutoHeight() [ Toggle(TEXT("Case lid says AFK between alerts"), &FLeopardAlertSettings::bAfkLid) ]
 
 						// ---- settings
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 4) [ Heading(TEXT("Settings (saved automatically)")) ]
