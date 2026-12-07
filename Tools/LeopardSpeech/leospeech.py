@@ -141,48 +141,9 @@ VOICE_DIR = os.path.join(tempfile.gettempdir(), "LeopardVoice")
 os.makedirs(VOICE_DIR, exist_ok=True)
 voice_q = queue.Queue()
 
-LINES = {
-    "prime": ["Thanks {name} for the Prime sub!", "{name}, thank you for using your Prime on me!"],
-    "sub": ["Thanks {name} for the sub!", "Welcome to the club, {name}! Thanks for subscribing!", "{name}, thank you so much for subscribing!"],
-    "resub": ["Thanks {name} for {months} months!", "{months} months, {name}! Thank you!", "{name}, thanks for sticking around for {months} months!"],
-    "gift": ["Thanks {name} for gifting a sub to {recip}!", "{name} just gifted {recip} a sub! Thank you!"],
-    "giftx": ["Thanks {name} for the gifted sub!"],
-    "bomb": ["Thanks {name} for {count} gifted subs!", "{name} just gifted {count} subs! Thank you so much!"],
-    "cheer": ["Thanks {name} for {bits} bits!", "{bits} bits from {name}! Thank you!"],
-}
-_last_pick = {}
-
-def speakable(n):
-    """A Twitch name the voice can say: no underscores or xX_ _Xx, words and numbers apart, no ALL CAPS (read as letters)."""
-    n = (n or "").strip()
-    if not n or n.lower().startswith("ananonymous") or n.lower() == "anonymous":
-        return "our anonymous gifter"
-    n = re.sub(r"^[xX]{2,}_+|_+[xX]{2,}$", "", n)
-    n = n.replace("_", " ")
-    n = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", n)
-    # a number at the end of a word stands apart ("Weridogirl34" -> "Weridogirl 34"); digits inside a word stay ("J0hnny")
-    n = " ".join(re.sub(r"(?<=[A-Za-z])(?=\d+$)", " ", w) for w in n.split())
-    n = " ".join(w.capitalize() if w.isupper() and len(w) > 3 else w for w in n.split())
-    return n or "my friend"
-
-def pick(key):
-    opts = LINES[key]
-    i = random.randrange(len(opts))
-    if len(opts) > 1 and i == _last_pick.get(key):
-        i = (i + 1) % len(opts)
-    _last_pick[key] = i
-    return opts[i]
-
-def alert_template(kind, tier, months, count, bits, recip):
-    if kind == 1: key = "prime" if tier == 0 else "sub"
-    elif kind == 2: key = "resub"
-    elif kind == 3: key = "gift" if recip else "giftx"
-    elif kind == 4: key = "bomb"
-    else: key = "cheer"
-    line = pick(key)
-    return line.replace("{months}", str(months)).replace("{count}", str(count)) \
-               .replace("{bits} bits", "1 bit" if bits == 1 else "%d bits" % bits)
-
+# his lines + the rules for picking them live in afklines.py / lines.json (built from his "AFK Alert Lines" page)
+sys.path.insert(0, HERE)   # -I leaves the script's folder off the path
+import afklines
 def voice_post(body, timeout=40):
     req = urllib.request.Request(args.voice + "/alertvoice", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -203,11 +164,14 @@ def voice_worker():
         f = voice_q.get()
         try:
             n = int(f[0]); kind, tier, name, months, count, bits, recip, msg = int(f[1]), int(f[2]), f[3], int(f[4]), int(f[5]), int(f[6]), f[7], f[8]
-            total = 2 if (kind == 2 and msg.strip()) else 1
+            L = afklines.lines()
+            msg = afklines.strip_emotes(msg) if kind == 2 else ""   # emotes out (real-word emote names stay)
+            total = 2 if msg.strip() else 1
             t = time.time()
-            line = alert_template(kind, tier, months, count, bits, recip)
+            line = afklines.build_line(kind, tier, months, count, bits, recip, L)
+            spoken = afklines.speakable(name, L)
             try:
-                st, data, said = voice_post({"name": speakable(name), "recip": speakable(recip) if recip else "", "line": line})
+                st, data, said = voice_post({"name": spoken, "recip": afklines.speakable(recip, L) if recip else "", "line": line, "fallback": L.get("fallback", "my friend")})
                 path, secs = save_wav(n, 1, data)
                 log("voice %d part 1: %.1f s audio in %.1f s: %s" % (n, secs, time.time() - t, said))
                 send("voice %d 1 %d %.2f\t%s\t%s" % (n, total, secs, path, said))
@@ -216,7 +180,7 @@ def voice_worker():
             if total == 2:
                 t = time.time()
                 try:
-                    st, data, said = voice_post({"message": msg})
+                    st, data, said = voice_post({"message": msg, "intro": afklines.msg_intro(L), "name": spoken, "fallback": L.get("fallback", "my friend")})
                     if st == 204 or not data:
                         log("voice %d message dropped by the filter" % n); send("voice %d 2 2 0\t\tfiltered" % n)
                     else:
@@ -264,6 +228,7 @@ def main():
     threading.Thread(target=capture_loop, daemon=True).start()
     threading.Thread(target=load_model, daemon=True).start()
     threading.Thread(target=voice_worker, daemon=True).start()
+    afklines.refresh_emotes_bg(lambda m: log(m))
     test_wav = None
     cur = None; rec_start = 0.0; last_parent = 0.0
     while True:

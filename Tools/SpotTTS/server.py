@@ -118,14 +118,15 @@ def clean_message(text: str) -> str:
     return t
 
 
-def _safe_name(name: str) -> str:
-    name = " ".join(str(name).split())[:40]
-    return "my friend" if not name or blocked(name) else name
+def _safe_name(name: str, fallback: str = "my friend") -> str:
+    name = " ".join(str(name).split())[:60]
+    return (fallback or "my friend") if not name or blocked(name) else name
 
 
-def alert_line(name: str, line: str, recip: str = "") -> str:
-    """{name} / {recip} filled in; a name with a filtered word becomes "my friend"."""
-    return " ".join(str(line).replace("{name}", _safe_name(name)).replace("{recip}", _safe_name(recip)).split())[:ALERT_MAX]
+def alert_line(name: str, line: str, recip: str = "", fallback: str = "my friend") -> str:
+    """{name} / {recip} filled in; a name with a filtered word becomes his fallback line (Dec 6: "Someone with a cringy
+    or unpronounceable name")."""
+    return " ".join(str(line).replace("{name}", _safe_name(name, fallback)).replace("{recip}", _safe_name(recip, fallback)).split())[:ALERT_MAX]
 
 
 # ---------------------------------------------------------------- facecam watch for AFK mode
@@ -249,8 +250,10 @@ class H(BaseHTTPRequestHandler):
                     if not text:
                         log.info("alert message dropped (filter or link)")
                         return self._send(204, b"", headers={"X-Said": "filtered"})
+                    intro = alert_line(b.get("name", ""), b.get("intro", ""), "", b.get("fallback", "my friend")) if b.get("intro") else ""
+                    text = (intro + " " + text).strip()   # his "{name} said" before the viewer's (cut) message
                 else:
-                    text = alert_line(b.get("name", ""), b.get("line", ""), b.get("recip", ""))
+                    text = alert_line(b.get("name", ""), b.get("line", ""), b.get("recip", ""), b.get("fallback", "my friend"))
                     if not text:
                         return self._send(400, b'{"error": "no line"}')
                 return self._send(200, speak(text), "audio/wav", {"X-Said": quote(text)})
