@@ -276,7 +276,8 @@ private:
 	float SignFlightStart = -100.f;
 	FVector SignBoardLocal = FVector::ZeroVector;   // board centre in the sign pivot's space
 	float SignBoardHalfH = 3.f;                      // board half height in the pivot's space
-	float SignEmerge = 1.f;           // Dec 9 his ask: share of the sign risen above the case lid (glow only shows there)
+	float SignGlowK = 0.f, SignGlowK0 = 0.f, SignGlowT0 = -100.f;   // Dec 9 (3) sign glow 0..1: up 0.5 s once in his hands, down 0.5 s as it leaves
+	int32 SignGlowDir = 0;
 	FTransform SignFlightFrom;
 	// his ask Nov 29: hands grip the bottom corners -> arms bent (two-bone IK) to targets set from the board width
 	FVector SignPreGrip[2];          // world grip points from Artdeck's pose, before our bend (L, R)

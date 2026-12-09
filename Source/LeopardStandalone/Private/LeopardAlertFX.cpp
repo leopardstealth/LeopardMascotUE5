@@ -112,6 +112,7 @@ static int32 GHatGen = 0;        // bumped when a tunable changes -> rebuild
 static float GHatSignBack = 1.8f;  // sign pose: hat pushed this far back on his head (band behind the board)
 static float GHatSignTilt = 12.f;  // sign pose: and leaning this much further back
 static float GFlightDur = 0.8f;    // Dec 9 (2): sign fly in/out (up behind the lid, forward, into his hands)
+static float GGlowRamp = 0.5f;     // Dec 9 (3): sign glow fade in / out once it is in / leaves his hands
 static float GFlightClear = 1.0f;  // board bottom this far above the lid top before it comes forward
 static float GHatNear = 0.15f;   // his rule Dec 1: hat only goes back once the sign is near his head: it then slides back over
 static float GHatFar = 7.5f;     // GHatNear s once the board centre is within GHatFar of Head_M (mesh units; held = ~5.3..6)
@@ -1376,9 +1377,13 @@ void ULeopardToolsSubsystem::SignFlightTick(float Now)
 	USceneComponent* Pv = SignPivot.Get();
 	USkeletalMeshComponent* SM = SignMesh.Get();
 	if (!Pv || !SM) return;
+	// his ask Dec 9 (3): the glow around the sign only starts once the sign touches his hands and takes 0.5 s to reach full
+	// power; it fades the same way (0.5 s) as the sign leaves his hands. Nothing glows while the sign flies.
+	if (SignGlowDir > 0) SignGlowK = FMath::Min(1.f, SignGlowK0 + (Now - SignGlowT0) / GGlowRamp);
+	else if (SignGlowDir < 0) SignGlowK = FMath::Max(0.f, SignGlowK0 - (Now - SignGlowT0) / GGlowRamp);
+	if (NeonHaloMID) NeonHaloMID->SetScalarParameterValue(TEXT("Glow"), Settings.SignGlow * SignGlowK);
 	if (SignFlight == 0)
 	{
-		SignEmerge = 1.f;
 		if (!Pv->GetRelativeTransform().Equals(FTransform::Identity, 1e-4f)) Pv->SetRelativeTransform(FTransform::Identity);
 		return;
 	}
@@ -1391,8 +1396,8 @@ void ULeopardToolsSubsystem::SignFlightTick(float Now)
 			for (UStaticMeshComponent* C : { BoardFrame.Get(), BoardInner.Get(), BoardOutline.Get() }) { if (C) C->SetVisibility(false); }
 			NeonShow(false);
 		}
+		if (SignFlight == 1) { SignGlowK0 = 0.f; SignGlowT0 = Now; SignGlowDir = 1; }   // in his hands now: glow comes up
 		SignFlight = 0;
-		SignEmerge = 1.f;
 		Pv->SetRelativeTransform(FTransform::Identity);
 		return;
 	}
@@ -1436,19 +1441,6 @@ void ULeopardToolsSubsystem::SignFlightTick(float Now)
 	const FQuat Q = FQuat::Slerp(Hide.GetRotation(), Held.GetRotation(), Ws);
 	const FVector Scl = FMath::Lerp(Hide.GetScale3D(), Held.GetScale3D(), Ws);
 	Pv->SetWorldTransform(FTransform(Q, C - Q.RotateVector(Scl * SignBoardLocal), Scl));
-
-	// his ask Dec 9: the sign comes out from BEHIND the case lid and goes back behind it. The board itself is hidden by the
-	// case, but the glow (neon halo, word halos and cards) draws over everything, so it showed through the lid. The glow
-	// now only shows for the part of the sign that has risen above the case: 0 while it is all below the lid top, 1 once
-	// all of it is above.
-	SignEmerge = 1.f;
-	UPrimitiveComponent* Bd = (NeonTube.IsValid() && NeonTube->IsVisible()) ? (UPrimitiveComponent*)NeonTube.Get() : (UPrimitiveComponent*)BoardInner.Get();
-	if (Bd && CaseBody.IsValid())
-	{
-		const FBox B = Bd->Bounds.GetBox();
-		if (B.IsValid && B.Max.Z - B.Min.Z > KINDA_SMALL_NUMBER) SignEmerge = FMath::Clamp((B.Max.Z - LidTop) / (B.Max.Z - B.Min.Z), 0.f, 1.f);
-	}
-	if (NeonHaloMID) NeonHaloMID->SetScalarParameterValue(TEXT("Glow"), Settings.SignGlow * SignEmerge);
 }
 
 void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
@@ -1644,7 +1636,7 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 			}
 			if (bShowHalo && Info.HaloMID)
 			{
-				Info.HaloMID->SetScalarParameterValue(TEXT("Glow"), GHaloGlow * (1.0f + 0.12f * FMath::Sin(T * 6.f)) * FMath::Clamp(S.NeonGlow, 0.f, 4.f) * (i < 2 ? SignEmerge : 1.f));
+				Info.HaloMID->SetScalarParameterValue(TEXT("Glow"), GHaloGlow * (1.0f + 0.12f * FMath::Sin(T * 6.f)) * FMath::Clamp(S.NeonGlow, 0.f, 4.f) * (i < 2 ? SignGlowK : 1.f));
 				Info.HaloMID->SetScalarParameterValue(TEXT("HaloEdge"), GHaloEdge);
 			}
 		}
@@ -1685,11 +1677,18 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 	{
 		SignShownAt = Now;
 		SignWidthLatched = -1.f;
-		if (S.bSmoothPoses && Now > 2.f && SignPivot.IsValid()) { SignFlight = 1; SignFlightStart = Now; }
+		SignGlowK = 0.f;
+		if (S.bSmoothPoses && Now > 2.f && SignPivot.IsValid()) { SignFlight = 1; SignFlightStart = Now; SignGlowDir = 0; }
+		else { SignGlowK0 = 0.f; SignGlowT0 = Now; SignGlowDir = 1; }   // no flight: in his hands at once
 	}
-	else if (!bSignShown && bSignWasShown && S.bSmoothPoses && Now > 2.f && SignPivot.IsValid())
+	else if (!bSignShown && bSignWasShown)
 	{
-		SignFlight = 2; SignFlightStart = Now; SignFlightFrom = SignPivot->GetComponentTransform();
+		if (S.bSmoothPoses && Now > 2.f && SignPivot.IsValid())
+		{
+			SignFlight = 2; SignFlightStart = Now; SignFlightFrom = SignPivot->GetComponentTransform();
+			SignGlowK0 = SignGlowK; SignGlowT0 = Now; SignGlowDir = -1;   // leaving his hands: glow fades
+		}
+		else { SignGlowK = 0.f; SignGlowDir = 0; }
 	}
 	bSignWasShown = bSignShown;
 
@@ -1907,7 +1906,7 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 			const float Ratio = FMath::Max(Texts[i].Comp->GetRelativeScale3D().Y / FMath::Max(UserTextRel.GetScale3D().Y, 0.01f), 0.01f);
 			MaxHW = 0.5f * BoardInnerW / Ratio;
 		}
-		CardTick(Texts[i], bShow, Col, GCardGlow * FMath::Clamp(S.NeonGlow, 0.f, 4.f) * (i >= 2 ? 0.7f : SignEmerge), MaxHW);
+		CardTick(Texts[i], bShow, Col, GCardGlow * FMath::Clamp(S.NeonGlow, 0.f, 4.f) * (i >= 2 ? 0.7f : SignGlowK), MaxHW);
 	}
 }
 
@@ -2182,8 +2181,9 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 	{
 		UProceduralMeshComponent* NT = NeonTube.Get();
 		const bool bOn = NT && NT->IsVisible() && S.bNeonFrame;
-		const float Want = bOn ? GNeonLight * FMath::Clamp(S.LightStrength, 0.f, 3.f) : 0.f;
-		NeonLightLevel = FMath::FInterpTo(NeonLightLevel, Want, Dt, 6.f);
+		// Dec 9 (3): the frame's light on him is part of its glow: it follows the 0.5 s fade in / out exactly
+		const float Want = bOn ? GNeonLight * FMath::Clamp(S.LightStrength, 0.f, 3.f) * SignGlowK : 0.f;
+		NeonLightLevel = Want;
 		if (NeonLightLevel < 0.002f && Want <= 0.f) NeonLightLevel = 0.f;
 		if (MPC && (NeonLightLevel > 0.f || LastNeonLight != 0.f))
 		{
@@ -2207,7 +2207,9 @@ void ULeopardToolsSubsystem::FxTick(float Now, float Dt)
 		PP.BloomThreshold = bNeon ? 1.0f : -1.f;
 		PP.bOverride_BloomIntensity = true;
 		// letters stay at brightness 1 (no bloom on them, so their colour shows); sparkles still bloom
-		PP.BloomIntensity = FMath::Max(FMath::Clamp(S.Bloom, 0.f, 8.f), bNeon ? 1.2f * S.NeonGlow : 0.f);
+		// Dec 9 (3): while the sign is out, the neon bloom follows the sign's glow (none in flight, 0.5 s up / down)
+		const bool bSignOut = (SignMesh.IsValid() && SignMesh->IsVisible()) || SignFlight != 0;
+		PP.BloomIntensity = FMath::Max(FMath::Clamp(S.Bloom, 0.f, 8.f), bNeon ? 1.2f * S.NeonGlow * (bSignOut ? SignGlowK : 1.f) : 0.f);
 	}
 }
 

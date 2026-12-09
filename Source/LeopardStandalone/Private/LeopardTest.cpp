@@ -491,8 +491,8 @@ void ULeopardToolsSubsystem::TestReport(float Now, const FString& FrameFile, con
 		const float BDep = Bd ? FVector::DotProduct(Bd->Bounds.Origin, Fw) : 0.f;
 		const float LDep = (Texts.Num() > 3 && Texts[3].Comp.IsValid()) ? FVector::DotProduct(Texts[3].Comp->GetComponentLocation(), Fw) : 0.f;
 		J += FString::Printf(TEXT(",\"boardDepth\":%.2f,\"lidDepth\":%.2f"), BDep, LDep);
-		J += FString::Printf(TEXT(",\"flight\":%d,\"emerge\":%.3f,\"boardTop\":%.2f,\"boardBot\":%.2f,\"lidTop\":%.2f,\"haloGlow\":%.3f,\"neonVis\":%d,\"menu\":%d,\"held\":%d"),
-			SignFlight, SignEmerge, BTop, BBot, Lid, HaloG, (NeonHalo.IsValid() && NeonHalo->IsVisible()) ? 1 : 0, IsMenuOpen() ? 1 : 0, bSpeechHeld ? 1 : 0);
+		J += FString::Printf(TEXT(",\"flight\":%d,\"glowK\":%.3f,\"boardTop\":%.2f,\"boardBot\":%.2f,\"lidTop\":%.2f,\"haloGlow\":%.3f,\"neonVis\":%d,\"menu\":%d,\"held\":%d"),
+			SignFlight, SignGlowK, BTop, BBot, Lid, HaloG, (NeonHalo.IsValid() && NeonHalo->IsVisible()) ? 1 : 0, IsMenuOpen() ? 1 : 0, bSpeechHeld ? 1 : 0);
 	}
 	// texts
 	J += TEXT(",\"texts\":[");
