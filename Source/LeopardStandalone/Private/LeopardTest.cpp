@@ -18,6 +18,7 @@
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "CineCameraComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
@@ -484,6 +485,12 @@ void ULeopardToolsSubsystem::TestReport(float Now, const FString& FrameFile, con
 		if (Bd) { BTop = Bd->Bounds.GetBox().Max.Z; BBot = Bd->Bounds.GetBox().Min.Z; }
 		if (CaseBody.IsValid()) Lid = CaseBody->Bounds.GetBox().Max.Z;
 		if (NeonHaloMID) NeonHaloMID->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("Glow")), HaloG);
+		// depth from the camera (bigger = further away): board centre vs the lid's text (on the lid's face)
+		FVector Fw(0.f, -1.f, 0.f);
+		if (CamComp.IsValid()) Fw = CamComp->GetForwardVector().GetSafeNormal2D();
+		const float BDep = Bd ? FVector::DotProduct(Bd->Bounds.Origin, Fw) : 0.f;
+		const float LDep = (Texts.Num() > 3 && Texts[3].Comp.IsValid()) ? FVector::DotProduct(Texts[3].Comp->GetComponentLocation(), Fw) : 0.f;
+		J += FString::Printf(TEXT(",\"boardDepth\":%.2f,\"lidDepth\":%.2f"), BDep, LDep);
 		J += FString::Printf(TEXT(",\"flight\":%d,\"emerge\":%.3f,\"boardTop\":%.2f,\"boardBot\":%.2f,\"lidTop\":%.2f,\"haloGlow\":%.3f,\"neonVis\":%d,\"menu\":%d,\"held\":%d"),
 			SignFlight, SignEmerge, BTop, BBot, Lid, HaloG, (NeonHalo.IsValid() && NeonHalo->IsVisible()) ? 1 : 0, IsMenuOpen() ? 1 : 0, bSpeechHeld ? 1 : 0);
 	}

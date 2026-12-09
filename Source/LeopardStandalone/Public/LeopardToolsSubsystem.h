@@ -274,6 +274,8 @@ private:
 	FName SignSocket;
 	int32 SignFlight = 0;            // 0 none, 1 case -> hands, 2 hands -> case
 	float SignFlightStart = -100.f;
+	FVector SignBoardLocal = FVector::ZeroVector;   // board centre in the sign pivot's space
+	float SignBoardHalfH = 3.f;                      // board half height in the pivot's space
 	float SignEmerge = 1.f;           // Dec 9 his ask: share of the sign risen above the case lid (glow only shows there)
 	FTransform SignFlightFrom;
 	// his ask Nov 29: hands grip the bottom corners -> arms bent (two-bone IK) to targets set from the board width

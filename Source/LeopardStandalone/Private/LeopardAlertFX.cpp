@@ -111,6 +111,8 @@ static float GHatFlop = 1.f;     // how far the tip droops
 static int32 GHatGen = 0;        // bumped when a tunable changes -> rebuild
 static float GHatSignBack = 1.8f;  // sign pose: hat pushed this far back on his head (band behind the board)
 static float GHatSignTilt = 12.f;  // sign pose: and leaning this much further back
+static float GFlightDur = 0.8f;    // Dec 9 (2): sign fly in/out (up behind the lid, forward, into his hands)
+static float GFlightClear = 1.0f;  // board bottom this far above the lid top before it comes forward
 static float GHatNear = 0.15f;   // his rule Dec 1: hat only goes back once the sign is near his head: it then slides back over
 static float GHatFar = 7.5f;     // GHatNear s once the board centre is within GHatFar of Head_M (mesh units; held = ~5.3..6)
 static bool GHatOn = false;      // hat showing (set by HatTick)
@@ -1380,7 +1382,7 @@ void ULeopardToolsSubsystem::SignFlightTick(float Now)
 		if (!Pv->GetRelativeTransform().Equals(FTransform::Identity, 1e-4f)) Pv->SetRelativeTransform(FTransform::Identity);
 		return;
 	}
-	const float Dur = 0.6f;
+	const float Dur = GFlightDur;
 	const float A = FMath::Clamp((Now - SignFlightStart) / Dur, 0.f, 1.f);
 	if (A >= 1.f)
 	{
@@ -1394,18 +1396,46 @@ void ULeopardToolsSubsystem::SignFlightTick(float Now)
 		Pv->SetRelativeTransform(FTransform::Identity);
 		return;
 	}
-	const float E = FMath::SmoothStep(0.f, 1.f, A);
+	// his ask Dec 9 (2): the sign must come from BEHIND the case lid, never through it. The old curve cut straight from
+	// behind the lid to his hands, so it crossed the lid below its top (seen in front of the lid, behind the sax). Now, in
+	// the board centre's own coordinates (depth from the camera, sideways, height):
+	//   0.00-0.40  straight up behind the lid until the whole board is above the lid top
+	//   0.40-0.70  forward, toward the camera (over the lid, in front of his face height, never through his head)
+	//   0.60-1.00  sideways into his hands and down/up to his grip height
+	// Going away (2) runs the same path backwards.
+	const float U = SignFlight == 1 ? A : 1.f - A;   // 0 = behind the lid, 1 = in his hands
 	const FTransform Held = SignFlight == 1 ? SM->GetSocketTransform(SignSocket) : SignFlightFrom;
 	FTransform Hide = SignHideXf();
 	Hide.SetRotation(Held.GetRotation());
 	Hide.SetScale3D(Held.GetScale3D() * 0.4f);
-	const FTransform& From = SignFlight == 1 ? Hide : Held;
-	const FTransform& To = SignFlight == 1 ? Held : Hide;
-	// up and over the lid on the way
-	const FVector P0 = From.GetLocation(), P2 = To.GetLocation();
-	const FVector P1 = 0.5f * (P0 + P2) + FVector(0.f, 0.f, 16.f);
-	const FVector Loc = (1.f - E) * (1.f - E) * P0 + 2.f * (1.f - E) * E * P1 + E * E * P2;
-	Pv->SetWorldTransform(FTransform(FQuat::Slerp(From.GetRotation(), To.GetRotation(), E), Loc, FMath::Lerp(From.GetScale3D(), To.GetScale3D(), E)));
+	// where the board sits in the pivot's own space (from the last frame's layout; kept between alerts)
+	UPrimitiveComponent* BdNow = (NeonTube.IsValid() && NeonTube->IsVisible()) ? (UPrimitiveComponent*)NeonTube.Get() : (UPrimitiveComponent*)BoardInner.Get();
+	if (BdNow && BdNow->IsVisible())
+	{
+		const FTransform PvXf = Pv->GetComponentTransform();
+		const FVector Sc = PvXf.GetScale3D();
+		if (Sc.Z > KINDA_SMALL_NUMBER)
+		{
+			SignBoardLocal = PvXf.InverseTransformPosition(BdNow->Bounds.Origin);
+			SignBoardHalfH = BdNow->Bounds.BoxExtent.Z / FMath::Abs(Sc.Z);
+		}
+	}
+	FVector Fwd(0.f, -1.f, 0.f);
+	if (CamComp.IsValid()) Fwd = CamComp->GetForwardVector().GetSafeNormal2D();
+	const FVector Rt = FVector::CrossProduct(FVector::UpVector, Fwd);
+	const float LidTop = CaseBody.IsValid() ? CaseBody->Bounds.GetBox().Max.Z : Hide.GetLocation().Z + 30.f;
+	const FVector Cb = Hide.GetLocation();                      // board centre behind the lid
+	const FVector Ch = Held.TransformPosition(SignBoardLocal);  // board centre in his hands
+	const float Zc = LidTop + SignBoardHalfH * FMath::Abs(Held.GetScale3D().Z) + GFlightClear;   // whole board above the lid
+	auto Ss = [U](float X0, float X1) { return FMath::SmoothStep(X0, X1, U); };
+	const float D = FVector::DotProduct(Cb, Fwd) + (FVector::DotProduct(Ch, Fwd) - FVector::DotProduct(Cb, Fwd)) * Ss(0.40f, 0.70f);
+	const float R = FVector::DotProduct(Cb, Rt) + (FVector::DotProduct(Ch, Rt) - FVector::DotProduct(Cb, Rt)) * Ss(0.60f, 1.00f);
+	const float Z = Cb.Z + (FMath::Max(Zc, Cb.Z) - Cb.Z) * Ss(0.f, 0.40f) + (Ch.Z - FMath::Max(Zc, Cb.Z)) * Ss(0.70f, 1.00f);
+	const FVector C = Fwd * D + Rt * R + FVector::UpVector * Z;
+	const float Ws = Ss(0.f, 1.f);
+	const FQuat Q = FQuat::Slerp(Hide.GetRotation(), Held.GetRotation(), Ws);
+	const FVector Scl = FMath::Lerp(Hide.GetScale3D(), Held.GetScale3D(), Ws);
+	Pv->SetWorldTransform(FTransform(Q, C - Q.RotateVector(Scl * SignBoardLocal), Scl));
 
 	// his ask Dec 9: the sign comes out from BEHIND the case lid and goes back behind it. The board itself is hidden by the
 	// case, but the glow (neon halo, word halos and cards) draws over everything, so it showed through the lid. The glow
@@ -1416,7 +1446,6 @@ void ULeopardToolsSubsystem::SignFlightTick(float Now)
 	if (Bd && CaseBody.IsValid())
 	{
 		const FBox B = Bd->Bounds.GetBox();
-		const float LidTop = CaseBody->Bounds.GetBox().Max.Z;
 		if (B.IsValid && B.Max.Z - B.Min.Z > KINDA_SMALL_NUMBER) SignEmerge = FMath::Clamp((B.Max.Z - LidTop) / (B.Max.Z - B.Min.Z), 0.f, 1.f);
 	}
 	if (NeonHaloMID) NeonHaloMID->SetScalarParameterValue(TEXT("Glow"), Settings.SignGlow * SignEmerge);
