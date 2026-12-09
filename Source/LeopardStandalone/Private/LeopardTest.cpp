@@ -17,6 +17,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
@@ -476,6 +477,16 @@ void ULeopardToolsSubsystem::TestReport(float Now, const FString& FrameFile, con
 		Now, *FrameFile, *JsonEsc(Label.IsEmpty() ? TestLabel : Label), bAlertRunning ? 1 : 0, Current.Kind, Current.Tier, Current.Bits, Current.Count, *JsonEsc(Current.Name),
 		Pending.Num(), Particles.Num(), LastLight, BoardInnerW, SoundLevel, (float)(FPlatformTime::Seconds() - LastEnvReal), (float)(FPlatformTime::Seconds() - LevelChangedReal), bAlertShown ? 1 : 0, bFastForward ? 1 : 0);
 
+	// Dec 9: sign flight vs the case lid (glow only above the lid): emerge, board top/bottom z, lid top z, neon halo glow
+	{
+		float BTop = 0.f, BBot = 0.f, Lid = 0.f, HaloG = -1.f;
+		UPrimitiveComponent* Bd = (NeonTube.IsValid() && NeonTube->IsVisible()) ? (UPrimitiveComponent*)NeonTube.Get() : (UPrimitiveComponent*)BoardInner.Get();
+		if (Bd) { BTop = Bd->Bounds.GetBox().Max.Z; BBot = Bd->Bounds.GetBox().Min.Z; }
+		if (CaseBody.IsValid()) Lid = CaseBody->Bounds.GetBox().Max.Z;
+		if (NeonHaloMID) NeonHaloMID->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("Glow")), HaloG);
+		J += FString::Printf(TEXT(",\"flight\":%d,\"emerge\":%.3f,\"boardTop\":%.2f,\"boardBot\":%.2f,\"lidTop\":%.2f,\"haloGlow\":%.3f,\"neonVis\":%d,\"menu\":%d,\"held\":%d"),
+			SignFlight, SignEmerge, BTop, BBot, Lid, HaloG, (NeonHalo.IsValid() && NeonHalo->IsVisible()) ? 1 : 0, IsMenuOpen() ? 1 : 0, bSpeechHeld ? 1 : 0);
+	}
 	// texts
 	J += TEXT(",\"texts\":[");
 	FString AllTexts;

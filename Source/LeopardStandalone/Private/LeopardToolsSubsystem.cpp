@@ -72,8 +72,9 @@ public:
 			if (!InKeyEvent.IsRepeat() && Owner.IsValid()) Owner->AfkToggleKey();
 			return true;
 		}
-		// his ask Dec 3: hold Space to talk to the sign (not while typing in the F12 menu)
-		if (K == EKeys::SpaceBar && Owner.IsValid() && !Owner->IsMenuOpen() && Owner->Settings.bSpeechSign)
+		// his ask Dec 3: hold Space to talk to the sign. Dec 9 (his report: the sign ignored Space with the F12 menu open
+		// until a restart): it works with the menu open too, only not while a text box in the menu is being typed in
+		if (K == EKeys::SpaceBar && Owner.IsValid() && !TypingInMenu() && Owner->Settings.bSpeechSign)
 		{
 			if (!InKeyEvent.IsRepeat()) Owner->SpeechKey(true);
 			return true;
@@ -87,7 +88,7 @@ public:
 	}
 	virtual bool HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& InKeyEvent) override
 	{
-		if (InKeyEvent.GetKey() == EKeys::SpaceBar && Owner.IsValid() && !Owner->IsMenuOpen() && Owner->Settings.bSpeechSign)
+		if (InKeyEvent.GetKey() == EKeys::SpaceBar && Owner.IsValid() && Owner->IsSpeechHeld())
 		{
 			Owner->SpeechKey(false);
 			return true;
@@ -95,6 +96,13 @@ public:
 		return false;
 	}
 	virtual const TCHAR* GetDebugName() const override { return TEXT("LeopardF12"); }
+	// a text box (or a number box being typed in) has the keyboard: Space is a space there
+	static bool TypingInMenu()
+	{
+		if (!FSlateApplication::IsInitialized()) return false;
+		const TSharedPtr<SWidget> F = FSlateApplication::Get().GetKeyboardFocusedWidget();
+		return F.IsValid() && F->GetType().ToString().Contains(TEXT("EditableText"));
+	}
 private:
 	TWeakObjectPtr<ULeopardToolsSubsystem> Owner;
 };

@@ -1376,6 +1376,7 @@ void ULeopardToolsSubsystem::SignFlightTick(float Now)
 	if (!Pv || !SM) return;
 	if (SignFlight == 0)
 	{
+		SignEmerge = 1.f;
 		if (!Pv->GetRelativeTransform().Equals(FTransform::Identity, 1e-4f)) Pv->SetRelativeTransform(FTransform::Identity);
 		return;
 	}
@@ -1389,6 +1390,7 @@ void ULeopardToolsSubsystem::SignFlightTick(float Now)
 			NeonShow(false);
 		}
 		SignFlight = 0;
+		SignEmerge = 1.f;
 		Pv->SetRelativeTransform(FTransform::Identity);
 		return;
 	}
@@ -1404,6 +1406,20 @@ void ULeopardToolsSubsystem::SignFlightTick(float Now)
 	const FVector P1 = 0.5f * (P0 + P2) + FVector(0.f, 0.f, 16.f);
 	const FVector Loc = (1.f - E) * (1.f - E) * P0 + 2.f * (1.f - E) * E * P1 + E * E * P2;
 	Pv->SetWorldTransform(FTransform(FQuat::Slerp(From.GetRotation(), To.GetRotation(), E), Loc, FMath::Lerp(From.GetScale3D(), To.GetScale3D(), E)));
+
+	// his ask Dec 9: the sign comes out from BEHIND the case lid and goes back behind it. The board itself is hidden by the
+	// case, but the glow (neon halo, word halos and cards) draws over everything, so it showed through the lid. The glow
+	// now only shows for the part of the sign that has risen above the case: 0 while it is all below the lid top, 1 once
+	// all of it is above.
+	SignEmerge = 1.f;
+	UPrimitiveComponent* Bd = (NeonTube.IsValid() && NeonTube->IsVisible()) ? (UPrimitiveComponent*)NeonTube.Get() : (UPrimitiveComponent*)BoardInner.Get();
+	if (Bd && CaseBody.IsValid())
+	{
+		const FBox B = Bd->Bounds.GetBox();
+		const float LidTop = CaseBody->Bounds.GetBox().Max.Z;
+		if (B.IsValid && B.Max.Z - B.Min.Z > KINDA_SMALL_NUMBER) SignEmerge = FMath::Clamp((B.Max.Z - LidTop) / (B.Max.Z - B.Min.Z), 0.f, 1.f);
+	}
+	if (NeonHaloMID) NeonHaloMID->SetScalarParameterValue(TEXT("Glow"), Settings.SignGlow * SignEmerge);
 }
 
 void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
@@ -1599,7 +1615,7 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 			}
 			if (bShowHalo && Info.HaloMID)
 			{
-				Info.HaloMID->SetScalarParameterValue(TEXT("Glow"), GHaloGlow * (1.0f + 0.12f * FMath::Sin(T * 6.f)) * FMath::Clamp(S.NeonGlow, 0.f, 4.f));
+				Info.HaloMID->SetScalarParameterValue(TEXT("Glow"), GHaloGlow * (1.0f + 0.12f * FMath::Sin(T * 6.f)) * FMath::Clamp(S.NeonGlow, 0.f, 4.f) * (i < 2 ? SignEmerge : 1.f));
 				Info.HaloMID->SetScalarParameterValue(TEXT("HaloEdge"), GHaloEdge);
 			}
 		}
@@ -1862,7 +1878,7 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 			const float Ratio = FMath::Max(Texts[i].Comp->GetRelativeScale3D().Y / FMath::Max(UserTextRel.GetScale3D().Y, 0.01f), 0.01f);
 			MaxHW = 0.5f * BoardInnerW / Ratio;
 		}
-		CardTick(Texts[i], bShow, Col, GCardGlow * FMath::Clamp(S.NeonGlow, 0.f, 4.f) * (i >= 2 ? 0.7f : 1.f), MaxHW);
+		CardTick(Texts[i], bShow, Col, GCardGlow * FMath::Clamp(S.NeonGlow, 0.f, 4.f) * (i >= 2 ? 0.7f : SignEmerge), MaxHW);
 	}
 }
 

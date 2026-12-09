@@ -135,6 +135,7 @@ public:
 	void SpeechSay(const FString& Words);   // show these words (the helper's result; also the menu's test sign)
 	FString SpeechStatus() const;
 	bool IsSpeechBusy() const { return bSpeechHeld || SpeechState != 0 || SpeechChunks.Num() > 0; }
+	bool IsSpeechHeld() const { return bSpeechHeld; }
 	// his ask Dec 3: a single gifted sub showed "NEW SUB" first. Twitch sends a 1-sub "community gift" note, then the
 	// real gift with the recipient: we hold the note back and drop it once the real gift comes (LeopardAlertFX.cpp)
 	void PassSub(const FTwitchSubscription& Sub);   // on to Artdeck's OnSub (the Twitch delegate, else the level event)
@@ -273,6 +274,7 @@ private:
 	FName SignSocket;
 	int32 SignFlight = 0;            // 0 none, 1 case -> hands, 2 hands -> case
 	float SignFlightStart = -100.f;
+	float SignEmerge = 1.f;           // Dec 9 his ask: share of the sign risen above the case lid (glow only shows there)
 	FTransform SignFlightFrom;
 	// his ask Nov 29: hands grip the bottom corners -> arms bent (two-bone IK) to targets set from the board width
 	FVector SignPreGrip[2];          // world grip points from Artdeck's pose, before our bend (L, R)
