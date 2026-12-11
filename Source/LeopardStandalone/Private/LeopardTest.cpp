@@ -211,6 +211,22 @@ bool ULeopardToolsSubsystem::TestRunStep(const FString& Line, float Now)
 	if (Cmd == TEXT("resub")) { const int32 T = Settings.Tier, M = Settings.Months; Settings.Tier = I(1, 1); Settings.Months = I(2, 6); SendSub(true); Settings.Tier = T; Settings.Months = M; return true; }
 	if (Cmd == TEXT("gift")) { const int32 T = Settings.Tier; Settings.Tier = I(1, 1); SendGift(false); Settings.Tier = T; return true; }
 	if (Cmd == TEXT("bomb")) { QuickGift(I(1, 5)); return true; }
+	// Dec 11: "bombt N TIER" = a gift bomb of tier 2/3 subs; "giftm RECIP MONTHS TIER" = one gift of N months
+	if (Cmd == TEXT("bombt")) { const int32 T = Settings.Tier; Settings.Tier = I(2, 3); QuickGift(I(1, 5)); Settings.Tier = T; return true; }
+	if (Cmd == TEXT("giftm"))
+	{
+		FTwitchSubscription Sub;
+		Sub.Author.DisplayName = Settings.TestName; Sub.Author.Name = Settings.TestName.ToLower(); Sub.Author.UserId = TEXT("0");
+		Sub.bWasGift = true; Sub.SubGiftSize = -1;
+		Sub.GiftRecipientUsername = W.IsValidIndex(1) ? W[1] : TEXT("LuckyViewer");
+		Sub.NumMonthsSubscribed = I(2, 6);
+		{ const int32 Tr = I(3, 1); Sub.SubscriptionType = Tr == 3 ? ETwitchSubscriptionType::TST_Third : Tr == 2 ? ETwitchSubscriptionType::TST_Second : ETwitchSubscriptionType::TST_First; }
+		NoteName(Settings.TestName);
+		HandleTwitchSubTest(Sub);
+		return true;
+	}
+	// Dec 11: "ads N" writes the ads file like Streamer.bot does (no N = text without a number)
+	if (Cmd == TEXT("ads")) { FFileHelper::SaveStringToFile(W.IsValidIndex(1) ? W[1] : FString(TEXT("ads")), *AdsFile()); return true; }
 	if (Cmd == TEXT("cheer")) { QuickCheer(I(1, 100)); return true; }
 	if (Cmd == TEXT("queue")) { QueueTest(); return true; }
 	if (Cmd == TEXT("menu")) { ToggleMenu(); return true; }   // F12 menu open/closed (for a picture of it)
@@ -522,10 +538,10 @@ void ULeopardToolsSubsystem::TestReport(float Now, const FString& FrameFile, con
 		const bool bNeonVis = NeonTube.IsValid() && NeonTube->IsVisible();
 		if (NeonTubeMID) NeonTubeMID->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("Color")), NC);
 		const FColor N8 = NC.R < 0.f ? FColor::Black : NC.ToFColor(false);
-		J += FString::Printf(TEXT(",\"neonVis\":%d,\"neonCol\":\"%02X%02X%02X\",\"neonGap\":%.3f,\"neonCorner\":%.3f,\"hatBack\":%.3f,\"hatDist\":%.2f,\"xmasOn\":%d,\"xmasSlots\":%d,\"xmasCuffs\":%d,\"bombFlag\":%d,\"wpend\":%d,\"wretry\":%d,\"speech\":%d,\"speechText\":\"%s\",\"speechHeld\":%d,\"heldGifts\":%d,\"artRunning\":%d,\"queueN\":%d,\"afk\":%d,\"lidAfk\":%d,\"voiceHold\":%d"), bNeonVis ? 1 : 0, N8.R, N8.G, N8.B, NeonPanelGap, NeonPanelCorner, HatBackW, HatSignDist, Settings.bXmasOutfit ? 1 : 0, XmasOnSlots, XmasCuffsVis, (RecentBombProp && World && World->GetLevelScriptActor() && RecentBombProp->GetPropertyValue_InContainer(World->GetLevelScriptActor())) ? 1 : 0, PendingWrites(), GLeoWriteRetried,
+		J += FString::Printf(TEXT(",\"neonVis\":%d,\"neonCol\":\"%02X%02X%02X\",\"neonGap\":%.3f,\"neonCorner\":%.3f,\"hatBack\":%.3f,\"hatDist\":%.2f,\"xmasOn\":%d,\"xmasSlots\":%d,\"xmasCuffs\":%d,\"bombFlag\":%d,\"wpend\":%d,\"wretry\":%d,\"speech\":%d,\"speechText\":\"%s\",\"speechHeld\":%d,\"heldGifts\":%d,\"artRunning\":%d,\"queueN\":%d,\"afk\":%d,\"lidAfk\":%d,\"voiceHold\":%d,\"months\":%d,\"adPending\":%d,\"adSign\":%d,\"caseScale\":%.3f,\"confShots\":%d"), bNeonVis ? 1 : 0, N8.R, N8.G, N8.B, NeonPanelGap, NeonPanelCorner, HatBackW, HatSignDist, Settings.bXmasOutfit ? 1 : 0, XmasOnSlots, XmasCuffsVis, (RecentBombProp && World && World->GetLevelScriptActor() && RecentBombProp->GetPropertyValue_InContainer(World->GetLevelScriptActor())) ? 1 : 0, PendingWrites(), GLeoWriteRetried,
 			SpeechStateNow(), *JsonEsc(SpeechNowText()), bSpeechHeld ? 1 : 0, HeldGifts.Num(),
 			(RunningProp && World && World->GetLevelScriptActor() && RunningProp->GetPropertyValue_InContainer(World->GetLevelScriptActor())) ? 1 : 0,
-			[&]() { ALevelScriptActor* L = World ? World->GetLevelScriptActor() : nullptr; if (!L || !QueueProp) return 0; FScriptArrayHelper H(QueueProp, QueueProp->ContainerPtrToValuePtr<void>(L)); return H.Num(); }(), bAfk ? 1 : 0, bLidAfk ? 1 : 0, VoiceHolds(Now) ? 1 : 0);
+			[&]() { ALevelScriptActor* L = World ? World->GetLevelScriptActor() : nullptr; if (!L || !QueueProp) return 0; FScriptArrayHelper H(QueueProp, QueueProp->ContainerPtrToValuePtr<void>(L)); return H.Num(); }(), bAfk ? 1 : 0, bLidAfk ? 1 : 0, VoiceHolds(Now) ? 1 : 0, Current.Months, AdPendingMin, bAdSign ? 1 : 0, CaseScale, ConfettiShots);
 	}
 
 	// meshes + key bones

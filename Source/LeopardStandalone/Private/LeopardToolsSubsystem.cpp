@@ -814,6 +814,7 @@ TSharedRef<SWidget> ULeopardToolsSubsystem::BuildMenu()
 							+ SWrapBox::Slot() [ Button(TEXT("Cheer 1000"), [](ULeopardToolsSubsystem* S) { S->QuickCheer(1000); }) ]
 							+ SWrapBox::Slot() [ Button(TEXT("Cheer 10000"), [](ULeopardToolsSubsystem* S) { S->QuickCheer(10000); }) ]
 							+ SWrapBox::Slot() [ Button(TEXT("Queue test (3)"), [](ULeopardToolsSubsystem* S) { S->QueueTest(); }) ]
+							+ SWrapBox::Slot() [ Button(TEXT("Ads warning (2 min)"), [](ULeopardToolsSubsystem* S) { S->AdsWarn(2, TEXT("menu")); }) ]
 						]
 
 						// ---- speech sign (his ask Dec 3)

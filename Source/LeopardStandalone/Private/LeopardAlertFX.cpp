@@ -33,6 +33,8 @@
 // confetti from the case + case growth (his ask Nov 30); test scripts tune them with "dbg <key> <value>"
 static float GConfettiSpan = 14.f;   // sax alerts: shots spread over this many seconds (their music is ~15.5 s)
 static float GCaseStep = 0.10f;      // sax alerts: the case grows this much per confetti shot
+// his pick Dec 11: a gifted sub counts by its price for confetti / case growth (Tier 2 = 2 subs, Tier 3 = 5)
+static int32 GiftValue(int32 Tier) { return Tier == 3 ? 5 : (Tier == 2 ? 2 : 1); }
 static float GMouthZ = 0.28f;        // where the confetti leaves the case: share of the case's height from the floor
 static int32 GShotN = 80;            // confetti pieces per shot
 static float GCaseEdge = 2.f;        // gap kept between the growing case and the edge of the picture
@@ -500,7 +502,7 @@ void ULeopardToolsSubsystem::OnAlertStart(float Now)
 	bAlertRunning = true;
 	AlertStart = Now;
 	Current = FLeoAlert();
-	if (bSpeechAlert) Current.Kind = 6;   // our speech sign (Artdeck's queue is empty, its running flag is ours)
+	if (bSpeechAlert) { Current.Kind = bAdSign ? 7 : 6; Current.Months = bAdSign ? AdShowMin : 0; }   // our speech / ads sign (Artdeck's queue is empty, its running flag is ours)
 	else
 	{
 		if (Pending.Num() > 0) { Current = Pending[0]; Pending.RemoveAt(0); }
@@ -570,11 +572,13 @@ void ULeopardToolsSubsystem::SoundTick(float Now)
 		bAlertShown = true;
 		RememberShown();
 AlertStart = Now;
-		if (Current.Kind == 6)
+		if (Current.Kind == 6 || Current.Kind == 7)
 		{
 			// speech sign: no hop, no confetti (his pick list Dec 3: white sign, no sound, no confetti)
+			// ads warning (Dec 11): the same, plus its own chime so nobody takes it for a sub alert
 			ConfettiShots = 0; ConfettiDone = 0; ConfettiAt = -1.f; bConfettiSax = false;
-			LogLine(TEXT("Speech sign up"));
+			if (Current.Kind == 7) { AdsChime(); ++AdShown; LogLine(FString::Printf(TEXT("Ads sign up: %d min"), Current.Months)); }
+			else LogLine(TEXT("Speech sign up"));
 			VoiceCurN = 0;
 		}
 		else
@@ -585,7 +589,9 @@ AlertStart = Now;
 		ConfettiAt = Now + 0.35f;
 		// his ask Nov 30: one shot per 5 gifted subs / per 500 bits (at least one), spread evenly over the alert
 		const bool bSax = SaxMesh.IsValid() && SaxMesh->IsVisible();
-		if (Current.Kind == 3 || Current.Kind == 4) ConfettiShots = FMath::Max(1, FMath::Max(1, Current.Count) / 5);
+		// his pick Dec 11: gifted subs count by price (Tier 2 = 2 subs, Tier 3 = 5) for confetti and case growth;
+		// capped at 20 shots (= a 100-sub Tier 1 bomb, the biggest before) so the case never outgrows the screen
+		if (Current.Kind == 3 || Current.Kind == 4) ConfettiShots = FMath::Clamp(FMath::Max(1, Current.Count) * GiftValue(Current.Tier) / 5, 1, 20);
 		else if (Current.Kind == 5) ConfettiShots = FMath::Max(1, Current.Bits / 500);
 		else ConfettiShots = 1;
 		ConfettiDone = 0;
@@ -611,7 +617,7 @@ AlertStart = Now;
 		HeardTotal = 0.f;
 		if (bNextFromQueue || Now - AlertStart > 0.5f) Rate = 60.f;
 	}
-	else if (Settings.bEndWithSound)
+	else if (Settings.bEndWithSound && Current.Kind != 7)   // the ads sign's chime is ours: its timing is the sign's 6 s
 	{
 		// subs play ~0.4 s of sound, ~1.8 s of quiet, then the clip: only end after real sound and a longer quiet
 		const float Level = (Real - LastEnvReal > 0.25 || Real - LevelChangedReal > 0.3) ? 0.f : SoundLevel;
@@ -724,8 +730,13 @@ FLinearColor ULeopardToolsSubsystem::AlertColor() const
 		if (Current.Bits >= 1000) return FLinearColor(0.02f, 1.f, 0.25f);
 		if (Current.Bits >= 100) return FLinearColor(0.45f, 0.03f, 1.f);
 		return FLinearColor(0.6f, 0.6f, 0.7f);
-	case 3: case 4: return FLinearColor(1.f, 0.05f, 0.45f);
+	case 3: case 4:
+		// his pick Dec 11: gifted Tier 2 / 3 subs take the sub colours (cyan / orange); Tier 1 gifts stay pink
+		if (Current.Tier == 2) return FLinearColor(0.f, 0.9f, 1.f);
+		if (Current.Tier == 3) return FLinearColor(1.f, 0.55f, 0.f);
+		return FLinearColor(1.f, 0.05f, 0.45f);
 	case 6: return FLinearColor(1.f, 1.f, 1.f);   // speech sign: white (his pick list Dec 3)
+	case 7: return FLinearColor(1.f, 0.92f, 0.02f);   // ads warning: yellow (Dec 11), apart from the T3 orange
 	case 1: case 2:
 		switch (Current.Tier)
 		{
@@ -1223,6 +1234,8 @@ static void WordsDefaults()
 	D(TEXT("resub"), TEXT("{months} MONTHS"), TEXT("{tiername}"), TEXT("{name}"), TEXT(""));
 	D(TEXT("resub23"), TEXT("{months} MONTHS"), TEXT("TIER {tier}"), TEXT("{name}"), TEXT(""));
 	D(TEXT("gift1"), TEXT("GIFTED {t}SUB TO"), TEXT("{recipient}"), TEXT("{name}"), TEXT(""));   // his words Dec 3: "GIFTED SUB TO" / name
+	D(TEXT("gift1m"), TEXT("GIFTED {t}SUB TO"), TEXT("{recipient}"), TEXT("{name}"), TEXT("GIFTED {months} MONTHS TO"));   // his ask Dec 11: gifts longer than 1 month
+	D(TEXT("ads"), TEXT("ADS IN {minutes} MIN"), TEXT(""), TEXT("SUB TO SKIP ADS"), TEXT(""));   // his pick Dec 11
 	D(TEXT("giftx"), TEXT("GIFTED A {t}SUB"), TEXT(""), TEXT("{name}"), TEXT(""));   // a 1-sub gift note whose real gift never came
 	D(TEXT("gifts"), TEXT("{count} GIFTED {t}SUBS"), TEXT(""), TEXT("{name}"), TEXT(""));
 	D(TEXT("cheer"), TEXT("{bits} BITS"), TEXT(""), TEXT("{name}"), TEXT(""));
@@ -1283,6 +1296,7 @@ static FString WordsFill(const FString& Tpl, const FLeoAlert& A, const FString& 
 	S = S.Replace(TEXT("{bits}"), *FString::FromInt(A.Bits), ESearchCase::IgnoreCase);
 	S = S.Replace(TEXT("{count}"), *FString::FromInt(FMath::Max(1, A.Count)), ESearchCase::IgnoreCase);
 	S = S.Replace(TEXT("{months}"), *FString::FromInt(FMath::Max(1, A.Months)), ESearchCase::IgnoreCase);
+	S = S.Replace(TEXT("{minutes}"), *FString::FromInt(FMath::Max(1, A.Months)), ESearchCase::IgnoreCase);   // ads warning
 	// {tiername} = PRIME / TIER 1..3 (his note: resub line 2 says Tier 1 or Prime); {t} = "T2 " / "T3 " before SUB(S)
 	// on gifted Tier 2/3 subs, nothing for Tier 1 (his note Nov 30)
 	S = S.Replace(TEXT("{tiername}"), A.Tier == 0 ? TEXT("PRIME") : *FString::Printf(TEXT("TIER %d"), FMath::Max(1, A.Tier)), ESearchCase::IgnoreCase);
@@ -1477,7 +1491,8 @@ void ULeopardToolsSubsystem::TextTick(float Now, float Dt)
 		{
 		case 1: Key = A.Tier == 0 ? TEXT("subprime") : A.Tier == 2 ? TEXT("sub2") : A.Tier == 3 ? TEXT("sub3") : TEXT("sub1"); break;
 		case 2: Key = A.Tier >= 2 ? TEXT("resub23") : TEXT("resub"); break;
-		case 3: Key = A.Recip.IsEmpty() ? TEXT("giftx") : TEXT("gift1"); break;   // giftx: a gift whose recipient never came
+		case 3: Key = A.Recip.IsEmpty() ? TEXT("giftx") : (A.Months > 1 ? TEXT("gift1m") : TEXT("gift1")); break;   // giftx: a gift whose recipient never came
+		case 7: Key = TEXT("ads"); break;
 		case 4: Key = bSignNow ? TEXT("gifts") : TEXT("bomb"); break;
 		case 6:
 		{
@@ -1636,7 +1651,8 @@ if (Nm.IsEmpty() || Nm.StartsWith(TEXT("ANANONYMOUS")) || Nm == TEXT("ANONYMOUS"
 			}
 			if (bShowHalo && Info.HaloMID)
 			{
-				Info.HaloMID->SetScalarParameterValue(TEXT("Glow"), GHaloGlow * (1.0f + 0.12f * FMath::Sin(T * 6.f)) * FMath::Clamp(S.NeonGlow, 0.f, 4.f) * (i < 2 ? SignGlowK : 1.f));
+				Info.HaloMID->SetScalarParameterValue(TEXT("Glow"), GHaloGlow * (1.0f + 0.12f * FMath::Sin(T * 6.f)) * FMath::Clamp(S.NeonGlow, 0.f, 4.f) * (i < 2 ? SignGlowK : 1.f)
+					* (Current.Kind == 7 ? 0.45f : 1.f));   // yellow is so bright its full glow smeared the letters (c138)
 				Info.HaloMID->SetScalarParameterValue(TEXT("HaloEdge"), GHaloEdge);
 			}
 		}

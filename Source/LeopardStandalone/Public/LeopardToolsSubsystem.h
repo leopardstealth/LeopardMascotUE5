@@ -82,7 +82,7 @@ struct FLeopardAlertSettings
 // What the alert currently playing is (read from Artdeck's event queue).
 struct FLeoAlert
 {
-	int32 Kind = 0;       // 0 unknown, 1 sub, 2 resub, 3 gift, 4 gift bomb, 5 cheer, 6 speech sign (his words, not an alert)
+	int32 Kind = 0;       // 0 unknown, 1 sub, 2 resub, 3 gift, 4 gift bomb, 5 cheer, 6 speech sign (his words, not an alert), 7 ads warning
 	int32 Tier = 1;       // 0 prime, 1..3
 	int32 Bits = 0;
 	int32 Count = 0;
@@ -134,7 +134,7 @@ public:
 	bool SpeechCancel();             // Esc / menu button: drop what's waiting and put the sign down now
 	void SpeechSay(const FString& Words);   // show these words (the helper's result; also the menu's test sign)
 	FString SpeechStatus() const;
-	bool IsSpeechBusy() const { return bSpeechHeld || SpeechState != 0 || SpeechChunks.Num() > 0; }
+	bool IsSpeechBusy() const { return bSpeechHeld || SpeechState != 0 || SpeechChunks.Num() > 0 || AdPendingMin > 0; }
 	bool IsSpeechHeld() const { return bSpeechHeld; }
 	// his ask Dec 3: a single gifted sub showed "NEW SUB" first. Twitch sends a 1-sub "community gift" note, then the
 	// real gift with the recipient: we hold the note back and drop it once the real gift comes (LeopardAlertFX.cpp)
@@ -454,6 +454,20 @@ private:
 	int32 SpeechState = 0;            // 0 none, 1 standing up, 2 showing, 3 sitting down (Artdeck still held)
 	float SpeechT0 = 0.f, SpeechWaitSince = -1.f;
 	bool bSpeechAlert = false;        // the alert running is our speech sign
+	// ---------------- ads warning (his ask Dec 11): Streamer.bot's Upcoming Ad writes LeopardAds.txt, he holds up "ADS IN N MIN"
+	bool bAdSign = false;             // the speech-sign slot is showing the ads warning
+	int32 AdPendingMin = 0;           // minutes until the ad, as asked (0 = none waiting)
+	float AdAskedAt = -1000.f, AdLastAskAt = -1000.f, AdNextPoll = 0.f;
+	int32 AdShowMin = 0;              // minutes on the sign
+	FDateTime AdFileStamp = FDateTime::MinValue();
+	bool bAdFileSeen = false;
+	int32 AdShown = 0;                // test report
+	UPROPERTY() TObjectPtr<class UAudioComponent> AdChimeComp;
+	FString AdsFile() const;
+	void AdsPoll(float Now);
+	void AdsChime();
+	bool AdsTick(float Now);          // true while the ads warning owns the sign
+	public: void AdsWarn(int32 Minutes, const TCHAR* From); private:
 	FString SpeechLastHeard;
 	float NextMouseCheck = 0.f;
 

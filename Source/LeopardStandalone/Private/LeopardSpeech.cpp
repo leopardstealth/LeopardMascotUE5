@@ -17,6 +17,10 @@
 #include "Sockets.h"
 #include "SocketSubsystem.h"
 #include "UObject/UnrealType.h"
+#include "Components/AudioComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/FileHelper.h"
+#include "Sound/SoundWaveProcedural.h"
 
 static const int32 GSpeechLineMax = 20;   // characters per sign line (2 lines per sign); longer words get a line of their own
 
@@ -255,6 +259,7 @@ bool ULeopardToolsSubsystem::SpeechCancel()
 	const float Now = World ? World->GetTimeSeconds() : 0.f;
 	if (bSpeechHeld) { bSpeechHeld = false; SpeechSend(TEXT("cancel")); }
 	SpeechChunks.Reset();
+	AdPendingMin = 0;
 	if (SpeechState == 1 || SpeechState == 2)
 	{
 		CallSignEvent(TEXT("Hide Sign Guy"));
@@ -281,6 +286,118 @@ FString ULeopardToolsSubsystem::SpeechStatus() const
 	return S;
 }
 
+// ---------------------------------------------------------------- ads warning (his ask Dec 11)
+// Streamer.bot's "AdsWarning" action (Twitch Upcoming Ad, 2 and 1 min before) writes Saved\LeopardAds.txt; any change to
+// that file = one warning. The file's last number is the minutes; without one: 1 if a warning came in the last 2.5 min,
+// else 2. He holds up a yellow "ADS IN N MIN" sign with "SUB TO SKIP ADS" on the lid and a chime, through the speech-sign
+// slot: it waits for real alerts (Artdeck plays its queue back to back), goes ahead of speech signs, and is skipped once
+// fewer than 30 s would be left (the minutes on the sign count down while it waits).
+static const float GAdSeconds = 6.f;   // the old OBS image showed 5 s
+
+FString ULeopardToolsSubsystem::AdsFile() const
+{
+	return (bTest ? TestOut : FPaths::ProjectSavedDir()) / TEXT("LeopardAds.txt");   // test runs never touch his
+}
+
+void ULeopardToolsSubsystem::AdsWarn(int32 Minutes, const TCHAR* From)
+{
+	UWorld* World = GetWorld();
+	const float Now = World ? World->GetTimeSeconds() : 0.f;
+	if (Minutes < 1 || Minutes > 10) Minutes = Now - AdLastAskAt < 150.f ? 1 : 2;
+	AdPendingMin = Minutes;
+	AdAskedAt = Now;
+	AdLastAskAt = Now;
+	LogLine(FString::Printf(TEXT("Ads warning asked (%s): %d min"), From, Minutes));
+	LastAction = FString::Printf(TEXT("Ads warning: %d min"), Minutes);
+	if (bTest) TestWrite(FString::Printf(TEXT("{\"ev\":\"ads\",\"t\":%.3f,\"what\":\"asked\",\"min\":%d}"), Now, Minutes));
+}
+
+void ULeopardToolsSubsystem::AdsPoll(float Now)
+{
+	if (Now < AdNextPoll) return;
+	AdNextPoll = Now + 0.5f;
+	const FString File = AdsFile();
+	const FDateTime Stamp = IFileManager::Get().GetTimeStamp(*File);
+	if (!bAdFileSeen) { bAdFileSeen = true; AdFileStamp = Stamp; return; }   // what was there before the app started is old news
+	if (Stamp == AdFileStamp || Stamp == FDateTime::MinValue()) { if (Stamp == FDateTime::MinValue()) AdFileStamp = Stamp; return; }
+	AdFileStamp = Stamp;
+	FString Text;
+	FFileHelper::LoadFileToString(Text, *File);
+	int32 Min = 0;
+	for (int32 i = Text.Len() - 1; i >= 0; --i)   // the last number in the file (Streamer.bot may append)
+	{
+		if (!FChar::IsDigit(Text[i])) continue;
+		int32 j = i;
+		while (j > 0 && FChar::IsDigit(Text[j - 1])) --j;
+		Min = FCString::Atoi(*Text.Mid(j, i - j + 1));
+		break;
+	}
+	AdsWarn(Min, TEXT("Streamer.bot file"));
+}
+
+void ULeopardToolsSubsystem::AdsChime()
+{
+	// two soft bell notes (E6 then B5), made here so there is no sound file to lose
+	const int32 Rate = 44100;
+	const float Notes[2] = { 1318.5f, 987.8f };
+	const float NoteLen = 0.55f, Gap = 0.28f;
+	const int32 N = (int32)(Rate * (Gap + NoteLen + 0.05f));
+	TArray<int16> Pcm; Pcm.SetNumZeroed(N);
+	for (int32 k = 0; k < 2; ++k)
+	{
+		const int32 At = (int32)(Rate * Gap * k);
+		for (int32 i = 0; i < (int32)(Rate * NoteLen) && At + i < N; ++i)
+		{
+			const float t = (float)i / Rate;
+			const float Env = FMath::Min(1.f, t / 0.005f) * FMath::Exp(-t * 6.f);
+			const float V = Env * (FMath::Sin(2.f * PI * Notes[k] * t) + 0.3f * FMath::Sin(4.f * PI * Notes[k] * t)) * 0.33f;
+			Pcm[At + i] = (int16)FMath::Clamp((int32)Pcm[At + i] + (int32)(V * 32767.f), -32767, 32767);
+		}
+	}
+	USoundWaveProcedural* W = NewObject<USoundWaveProcedural>(this);
+	W->SetSampleRate(Rate);
+	W->NumChannels = 1;
+	W->Duration = (float)N / Rate;
+	W->bLooping = false;
+	W->QueueAudio((const uint8*)Pcm.GetData(), Pcm.Num() * sizeof(int16));
+	if (AdChimeComp) AdChimeComp->Stop();
+	AdChimeComp = UGameplayStatics::SpawnSound2D(GetWorld(), W, 0.8f);
+}
+
+bool ULeopardToolsSubsystem::AdsTick(float Now)
+{
+	if (AdPendingMin <= 0) return false;
+	const float Left = AdPendingMin * 60.f - (Now - AdAskedAt);
+	if (Left < 30.f)
+	{
+		LogLine(TEXT("Ads warning skipped: alerts kept it waiting until the ad was under 30 s away"));
+		if (bTest) TestWrite(FString::Printf(TEXT("{\"ev\":\"ads\",\"t\":%.3f,\"what\":\"skipped\",\"min\":0}"), Now));
+		AdPendingMin = 0;
+		return false;
+	}
+	if (ArtdeckBusy() || !SignActor.IsValid() || !RunningProp) return true;   // a real alert is on or queued: wait
+	AdShowMin = FMath::Max(1, FMath::RoundToInt(Left / 60.f));
+	AdPendingMin = 0;
+	bAdSign = true;
+	bSpeechAlert = true;
+	SpeechNow = FString::Printf(TEXT("ADS IN %d MIN"), AdShowMin);
+	SetArtdeckRunning(true);   // Artdeck's queue waits while the sign is up
+	OnAlertStart(Now);
+	if (!CallSignEvent(TEXT("Show Sign Guy")))
+	{
+		LogLine(TEXT("Ads sign: Artdeck's \"Show Sign Guy\" not found"));
+		bAdSign = false; bSpeechAlert = false; SpeechNow.Reset();
+		SetArtdeckRunning(false);
+		OnAlertEnd(Now);
+		return false;
+	}
+	SpeechState = 1;
+	SpeechT0 = Now;
+	LogLine(FString::Printf(TEXT("Ads sign asked up: %d min"), AdShowMin));
+	if (bTest) TestWrite(FString::Printf(TEXT("{\"ev\":\"ads\",\"t\":%.3f,\"what\":\"up\",\"min\":%d}"), Now, AdShowMin));
+	return true;
+}
+
 // ---------------------------------------------------------------- every frame
 void ULeopardToolsSubsystem::SpeechTick(float Now)
 {
@@ -296,6 +413,7 @@ void ULeopardToolsSubsystem::SpeechTick(float Now)
 	if (NeedHelper()) SpeechStartHelper(Now);
 	else if (SpeechProc.IsValid()) SpeechStopHelper();
 	SpeechReceive(Now);
+	AdsPoll(Now);
 	if (SpeechSock && Now >= SpeechNextPing) { SpeechNextPing = Now + 2.f; SpeechSend(TEXT("ping")); }
 	AfkTick(Now);
 
@@ -315,6 +433,7 @@ void ULeopardToolsSubsystem::SpeechTick(float Now)
 	switch (SpeechState)
 	{
 	case 0:
+		if (AdsTick(Now)) break;   // the ads warning goes ahead of speech signs
 		if (SpeechChunks.Num() == 0) { SpeechWaitSince = -1.f; break; }
 		if (SpeechWaitSince < 0.f) SpeechWaitSince = Now;
 		if (ArtdeckBusy() || !SignActor.IsValid() || !RunningProp)
@@ -343,13 +462,13 @@ void ULeopardToolsSubsystem::SpeechTick(float Now)
 		Event(TEXT("up"));
 		break;
 	case 1:
-		if (bAlertShown && Current.Kind == 6) { SpeechState = 2; SpeechT0 = Now; }
+		if (bAlertShown && (Current.Kind == 6 || Current.Kind == 7)) { SpeechState = 2; SpeechT0 = Now; }
 		else if (Now - SpeechT0 > 3.f) { LogLine(TEXT("Speech sign never appeared")); CallSignEvent(TEXT("Hide Sign Guy")); SpeechState = 3; SpeechT0 = Now; }
 		break;
 	case 2:
-		if (Now - SpeechT0 >= Settings.SpeechSeconds)
+		if (Now - SpeechT0 >= (bAdSign ? GAdSeconds : Settings.SpeechSeconds))
 		{
-			if (SpeechChunks.Num() > 0)
+			if (SpeechChunks.Num() > 0 && !bAdSign)
 			{
 				SpeechNow = SpeechChunks[0];
 				SpeechChunks.RemoveAt(0);
@@ -373,6 +492,7 @@ void ULeopardToolsSubsystem::SpeechTick(float Now)
 		{
 			SpeechState = 0;
 			bSpeechAlert = false;
+			bAdSign = false;
 			SpeechNow.Reset();
 			SetArtdeckRunning(false);
 			OnAlertEnd(Now);   // so an alert that waited starts as a fresh alert (c110: it was picked up as "next queued")
