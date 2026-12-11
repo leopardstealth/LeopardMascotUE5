@@ -290,8 +290,8 @@ FString ULeopardToolsSubsystem::SpeechStatus() const
 // Streamer.bot's "AdsWarning" action (Twitch Upcoming Ad, 2 and 1 min before) writes Saved\LeopardAds.txt; any change to
 // that file = one warning. The file's last number is the minutes; without one: 1 if a warning came in the last 2.5 min,
 // else 2. He holds up a yellow "ADS IN N MIN" sign with "SUB TO SKIP ADS" on the lid and a chime, through the speech-sign
-// slot: it waits for real alerts (Artdeck plays its queue back to back), goes ahead of speech signs, and is skipped once
-// fewer than 30 s would be left (the minutes on the sign count down while it waits).
+// slot. His rule Dec 11 (2): it never waits - if an alert or speech sign is up or queued when it comes, it is skipped
+// (a late warning has the wrong timing). 1.5 s grace only for the frame it takes to start.
 static const float GAdSeconds = 6.f;   // the old OBS image showed 5 s
 
 FString ULeopardToolsSubsystem::AdsFile() const
@@ -367,16 +367,16 @@ void ULeopardToolsSubsystem::AdsChime()
 bool ULeopardToolsSubsystem::AdsTick(float Now)
 {
 	if (AdPendingMin <= 0) return false;
-	const float Left = AdPendingMin * 60.f - (Now - AdAskedAt);
-	if (Left < 30.f)
+	const bool bBusy = ArtdeckBusy() || !SignActor.IsValid() || !RunningProp;
+	if (Now - AdAskedAt > 1.5f)
 	{
-		LogLine(TEXT("Ads warning skipped: alerts kept it waiting until the ad was under 30 s away"));
+		LogLine(TEXT("Ads warning skipped: an alert or sign was up, a late warning would have the wrong time"));
 		if (bTest) TestWrite(FString::Printf(TEXT("{\"ev\":\"ads\",\"t\":%.3f,\"what\":\"skipped\",\"min\":0}"), Now));
 		AdPendingMin = 0;
 		return false;
 	}
-	if (ArtdeckBusy() || !SignActor.IsValid() || !RunningProp) return true;   // a real alert is on or queued: wait
-	AdShowMin = FMath::Max(1, FMath::RoundToInt(Left / 60.f));
+	if (bBusy) return true;   // only the 1.5 s grace
+	AdShowMin = AdPendingMin;
 	AdPendingMin = 0;
 	bAdSign = true;
 	bSpeechAlert = true;
@@ -414,6 +414,7 @@ void ULeopardToolsSubsystem::SpeechTick(float Now)
 	else if (SpeechProc.IsValid()) SpeechStopHelper();
 	SpeechReceive(Now);
 	AdsPoll(Now);
+	if (SpeechState != 0 && AdPendingMin > 0) AdsTick(Now);   // a speech sign is up: the warning is skipped, never kept for later
 	if (SpeechSock && Now >= SpeechNextPing) { SpeechNextPing = Now + 2.f; SpeechSend(TEXT("ping")); }
 	AfkTick(Now);
 

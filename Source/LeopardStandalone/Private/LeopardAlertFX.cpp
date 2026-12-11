@@ -1234,7 +1234,8 @@ static void WordsDefaults()
 	D(TEXT("resub"), TEXT("{months} MONTHS"), TEXT("{tiername}"), TEXT("{name}"), TEXT(""));
 	D(TEXT("resub23"), TEXT("{months} MONTHS"), TEXT("TIER {tier}"), TEXT("{name}"), TEXT(""));
 	D(TEXT("gift1"), TEXT("GIFTED {t}SUB TO"), TEXT("{recipient}"), TEXT("{name}"), TEXT(""));   // his words Dec 3: "GIFTED SUB TO" / name
-	D(TEXT("gift1m"), TEXT("GIFTED {t}SUB TO"), TEXT("{recipient}"), TEXT("{name}"), TEXT("GIFTED {months} MONTHS TO"));   // his ask Dec 11: gifts longer than 1 month
+	// his rule Dec 11 (2): no repeat - lid "NAME / GIFTED N MONTHS TO", sign only the recipient
+	D(TEXT("gift1m"), TEXT("{recipient}"), TEXT(""), TEXT("{name}"), TEXT("GIFTED {months} MONTHS TO"));
 	D(TEXT("ads"), TEXT("ADS IN {minutes} MIN"), TEXT(""), TEXT("SUB TO SKIP ADS"), TEXT(""));   // his pick Dec 11
 	D(TEXT("giftx"), TEXT("GIFTED A {t}SUB"), TEXT(""), TEXT("{name}"), TEXT(""));   // a 1-sub gift note whose real gift never came
 	D(TEXT("gifts"), TEXT("{count} GIFTED {t}SUBS"), TEXT(""), TEXT("{name}"), TEXT(""));
